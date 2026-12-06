@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/web">
+        <file alias="index.html">web/index.html</file>
+    </qresource>
+    <qresource prefix="/icons">
+        <file alias="lumirelay-64.png">icons/lumirelay-64.png</file>
+        <file alias="lumirelay-256.png">icons/lumirelay-256.png</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,965 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>LumiRelay</title>
+<style>
+  :root {
+    --bg: #1b1e20;
+    --surface: #232629;
+    --surface-alt: #2b2f33;
+    --border: #3b4045;
+    --text: #eff0f1;
+    --muted: #9aa2a9;
+    --accent: #3daee9;
+    --danger: #da4453;
+    --ok: #27ae60;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, "Noto Sans", sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column; min-height: 100dvh;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--danger); }
+  .dot.ok { background: var(--ok); }
+  .hud-pills { display: flex; gap: 6px; font-size: 12px; color: var(--muted); }
+  .pill { background: var(--surface-alt); border: 1px solid var(--border); padding: 2px 7px; border-radius: 99px; }
+  nav {
+    display: flex; background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  nav button {
+    flex: 1; padding: 11px; border: none; background: transparent; color: var(--muted);
+    font-size: 14px; font-weight: 600; border-bottom: 2px solid transparent; cursor: pointer;
+  }
+  nav button.active { color: var(--accent); border-bottom-color: var(--accent); }
+  main { flex: 1; padding: 12px; max-width: 960px; width: 100%; margin: 0 auto; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .vf-wrap {
+    position: relative; background: #0d0f11; border: 1px solid var(--border);
+    border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .vf-wrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .vf-hud {
+    position: absolute; left: 8px; right: 8px; bottom: 8px;
+    display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none;
+  }
+  .vf-hud span {
+    background: rgba(16, 18, 20, 0.78); color: #f5f7f9; font-size: 12px;
+    padding: 3px 7px; border-radius: 4px; font-variant-numeric: tabular-nums;
+  }
+  .af-ring {
+    position: absolute; width: 46px; height: 46px; margin-left: -23px; margin-top: -23px;
+    border: 2px solid #27ae60; border-radius: 4px; pointer-events: none;
+    opacity: 0; transition: opacity 0.25s;
+  }
+  .actions-row {
+    display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 10px; margin: 12px 0;
+  }
+  .btn {
+    background: var(--surface-alt); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px 10px; font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  .btn:active { opacity: 0.78; }
+  .btn-primary { background: var(--accent); color: #0c141a; border-color: var(--accent); }
+  .btn-rec { background: #3b1c20; border-color: var(--danger); color: #ff8e99; }
+  .btn-rec.active { background: var(--danger); color: #fff; }
+  .grid-controls {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 10px;
+    margin-top: 10px;
+  }
+  .ctrl {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  }
+  .ctrl label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; }
+  .ctrl select {
+    width: 100%; background: var(--surface-alt); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 7px; font-size: 14px;
+  }
+  .lens-row {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px;
+  }
+  .slider-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; margin-top: 8px;
+  }
+  .slider-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; color: var(--muted); margin-bottom: 6px;
+  }
+  .slider-head strong { color: var(--text); font-size: 13px; }
+  .slider-head .past-inf { color: var(--danger); font-weight: 700; }
+  .slider-row {
+    display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted);
+  }
+  .focus-track-wrap {
+    position: relative; flex: 1; padding-top: 16px;
+  }
+  .focus-inf-mark {
+    position: absolute; top: 0; transform: translateX(-50%);
+    font-size: 12px; font-weight: 700; color: var(--text); pointer-events: none;
+    line-height: 1;
+  }
+  .focus-inf-tick {
+    position: absolute; top: 14px; width: 2px; height: 14px; margin-left: -1px;
+    background: var(--text); pointer-events: none; z-index: 1;
+  }
+  input.focus-slider, input.zoom-slider {
+    -webkit-appearance: none; appearance: none; width: 100%; height: 8px;
+    border-radius: 99px; outline: none; background: var(--surface-alt); margin: 4px 0;
+    position: relative; z-index: 2;
+  }
+  input.focus-slider {
+    background: linear-gradient(to right,
+      var(--surface-alt) 0%,
+      var(--surface-alt) var(--inf-pct, 87.5%),
+      var(--danger) var(--inf-pct, 87.5%),
+      var(--danger) 100%);
+  }
+  input.focus-slider::-webkit-slider-thumb, input.zoom-slider::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 20px; height: 20px;
+    border-radius: 50%; background: var(--accent); border: 2px solid #eff0f1; cursor: pointer;
+  }
+  input.focus-slider::-moz-range-thumb, input.zoom-slider::-moz-range-thumb {
+    width: 18px; height: 18px; border-radius: 50%; background: var(--accent);
+    border: 2px solid #eff0f1; cursor: pointer;
+  }
+  .btn-inf { padding: 3px 9px; font-size: 13px; border-radius: 6px; }
+  .zoom-disabled { opacity: 0.45; pointer-events: none; }
+  .section-title { font-size: 12px; color: var(--muted); text-transform: uppercase; margin: 14px 0 6px; }
+  .gallery-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; }
+  .gallery-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px;
+  }
+  .card {
+    position: relative;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+    display: flex; flex-direction: column; transition: border-color .15s;
+  }
+  .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .card-check {
+    display: none; position: absolute; top: 8px; left: 8px; z-index: 2;
+    width: 24px; height: 24px; border-radius: 6px;
+    background: rgba(16, 18, 20, 0.78); border: 2px solid #cbd5e1;
+    color: #0c141a; font-weight: 800; font-size: 15px;
+    align-items: center; justify-content: center; pointer-events: none;
+  }
+  .select-mode .card { cursor: pointer; }
+  .select-mode .card-check { display: flex; }
+  .card.selected .card-check { background: var(--accent); border-color: var(--accent); }
+  .batch-bar {
+    position: fixed; left: 10px; right: 10px; bottom: 10px; z-index: 20;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 10px; display: none; align-items: center; gap: 8px; flex-wrap: wrap;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.45); max-width: 940px; margin: 0 auto;
+  }
+  .batch-bar.show { display: flex; }
+  .batch-bar select {
+    background: var(--surface-alt); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 8px; font-size: 13px;
+  }
+  .dl-progress {
+    position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 30;
+    background: rgba(27, 30, 32, 0.96); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 12px; display: none; flex-direction: column; gap: 5px;
+    max-width: 520px; margin: 0 auto; box-shadow: 0 6px 22px rgba(0,0,0,0.5);
+  }
+  .dl-progress.show { display: flex; }
+  .dl-progress.above-batch { bottom: 68px; }
+  .dl-progress-head {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 12px; color: var(--text); gap: 8px;
+  }
+  .dl-progress-track {
+    width: 100%; height: 6px; background: var(--surface-alt); border-radius: 99px; overflow: hidden;
+  }
+  .dl-progress-fill {
+    height: 100%; width: 0%; background: var(--accent); border-radius: 99px;
+    transition: width 0.12s linear;
+  }
+  .dl-progress-fill.indeterminate {
+    width: 40%; animation: dl-slide 1.1s infinite ease-in-out;
+  }
+  @keyframes dl-slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+  }
+  .card img { width: 100%; aspect-ratio: 4/3; object-fit: cover; background: #101214; }
+  .card-body { padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .card-title { font-size: 13px; font-weight: 600; word-break: break-all; }
+  .card-meta { font-size: 11px; color: var(--muted); }
+  .card a.btn { text-align: center; text-decoration: none; padding: 7px; font-size: 13px; }
+  .toast {
+    position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+    background: #101214; border: 1px solid var(--border); padding: 8px 14px;
+    border-radius: 99px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span id="connDot" class="dot"></span> LumiRelay</div>
+  <div class="hud-pills">
+    <span id="pillBatt" class="pill">BATT --</span>
+    <span id="pillRem" class="pill">REM --</span>
+  </div>
+</header>
+<nav>
+  <button id="tabLive" class="active" onclick="showTab('live')">Live Control</button>
+  <button id="tabGallery" onclick="showTab('gallery')">Gallery &amp; Download</button>
+</nav>
+<main>
+  <section id="panelLive" class="panel active">
+    <div class="vf-wrap" id="vfWrap" onclick="onTapAf(event)">
+      <img id="vfImg" src="/api/liveview/mjpeg" alt="GH4 Live View">
+      <div id="afRing" class="af-ring"></div>
+      <div class="vf-hud">
+        <span id="hudIso">ISO --</span>
+        <span id="hudAperture">F--</span>
+        <span id="hudShutter">--</span>
+        <span id="hudEv">EV 0</span>
+        <span id="hudWb">WB --</span>
+      </div>
+    </div>
+
+    <div class="actions-row">
+      <button class="btn" onclick="post('/api/af')">AF Lock</button>
+      <button class="btn btn-primary" onclick="post('/api/capture')">Shutter</button>
+      <button id="btnRec" class="btn btn-rec" onclick="toggleRec()">REC</button>
+    </div>
+
+    <div class="grid-controls" id="controlsGrid"></div>
+
+    <div class="section-title">Manual Focus</div>
+    <div id="focusSection">
+      <div class="slider-card">
+        <div class="slider-head">
+          <span>Focus: <strong id="focusValText">50%</strong></span>
+          <button id="btnFocusInf" class="btn btn-inf" onclick="jumpFocusInfinity()" title="Focus to infinity (&infin;)">&infin;</button>
+        </div>
+        <div class="slider-row">
+          <span>Near</span>
+          <div class="focus-track-wrap" id="focusTrackWrap" style="--inf-pct:87.5%">
+            <span class="focus-inf-mark" id="focusInfMark" style="left:87.5%">&infin;</span>
+            <span class="focus-inf-tick" id="focusInfTick" style="left:87.5%"></span>
+            <input id="focusSlider" class="focus-slider" type="range" min="0" max="1024" value="512"
+                   oninput="onFocusSliderInput(this.value)" onchange="onFocusSliderCommit(this.value)">
+          </div>
+          <span>Far</span>
+        </div>
+      </div>
+      <div class="lens-row">
+        <button class="btn" onpointerdown="startHoldFocus('wide-fast',event)" onpointerup="stopHoldFocus()" onpointerleave="stopHoldFocus()" onpointercancel="stopHoldFocus()">&laquo; Near</button>
+        <button class="btn" onpointerdown="startHoldFocus('wide-normal',event)" onpointerup="stopHoldFocus()" onpointerleave="stopHoldFocus()" onpointercancel="stopHoldFocus()">&lsaquo; Near</button>
+        <button class="btn" onpointerdown="startHoldFocus('tele-normal',event)" onpointerup="stopHoldFocus()" onpointerleave="stopHoldFocus()" onpointercancel="stopHoldFocus()">Far &rsaquo;</button>
+        <button class="btn" onpointerdown="startHoldFocus('tele-fast',event)" onpointerup="stopHoldFocus()" onpointerleave="stopHoldFocus()" onpointercancel="stopHoldFocus()">Far &raquo;</button>
+      </div>
+    </div>
+
+    <div class="section-title">Power Zoom</div>
+    <div id="zoomSection">
+      <div class="slider-card">
+        <div class="slider-head">
+          <span>Zoom: <strong id="zoomValText">14 mm</strong></span>
+        </div>
+        <div class="slider-row">
+          <span id="zoomMinLbl">14mm</span>
+          <input id="zoomSlider" class="zoom-slider" type="range" min="0" max="100" value="0"
+                 oninput="onZoomSliderInput(this.value)" onchange="onZoomSliderCommit(this.value)">
+          <span id="zoomMaxLbl">42mm</span>
+        </div>
+      </div>
+      <div class="lens-row">
+        <button class="btn" onpointerdown="startHoldZoom('wide-fast',event)" onpointerup="stopHoldZoom()" onpointerleave="stopHoldZoom()" onpointercancel="stopHoldZoom()">W &laquo;</button>
+        <button class="btn" onpointerdown="startHoldZoom('wide-normal',event)" onpointerup="stopHoldZoom()" onpointerleave="stopHoldZoom()" onpointercancel="stopHoldZoom()">W &lsaquo;</button>
+        <button class="btn" onpointerdown="startHoldZoom('tele-normal',event)" onpointerup="stopHoldZoom()" onpointerleave="stopHoldZoom()" onpointercancel="stopHoldZoom()">T &rsaquo;</button>
+        <button class="btn" onpointerdown="startHoldZoom('tele-fast',event)" onpointerup="stopHoldZoom()" onpointerleave="stopHoldZoom()" onpointercancel="stopHoldZoom()">T &raquo;</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="panelGallery" class="panel">
+    <div class="gallery-bar">
+      <span id="galleryCount" style="font-size:13px;color:var(--muted)">Tap Refresh to browse SD card</span>
+      <div style="display:flex;gap:8px">
+        <button id="btnSelectMode" class="btn" style="padding:8px 12px" onclick="toggleSelectMode()">Select</button>
+        <button class="btn" style="padding:8px 14px" onclick="loadGallery(true)">Refresh</button>
+      </div>
+    </div>
+    <div id="galleryGrid" class="gallery-grid" style="padding-bottom:16px"></div>
+    <div id="loadMoreWrap" style="text-align:center;padding:12px 0 80px;display:none">
+      <button id="btnLoadMore" class="btn" style="padding:10px 22px" onclick="renderNextGalleryBatch()">Load More</button>
+    </div>
+  </section>
+</main>
+<div id="batchBar" class="batch-bar">
+  <span id="batchCount" style="font-size:13px;font-weight:600;flex:1">0 selected</span>
+  <select id="batchFormat">
+    <option value="orig">JPG / Video</option>
+    <option value="raw">RAW (.RW2)</option>
+    <option value="both">Both (JPG + RAW)</option>
+  </select>
+  <button class="btn" style="padding:7px 10px;font-size:13px" onclick="clearBatchSelection()">Clear</button>
+  <button id="btnBatchDl" class="btn btn-primary" style="padding:7px 12px;font-size:13px" onclick="downloadBatchSelected()">Download</button>
+</div>
+<div id="dlProgress" class="dl-progress">
+  <div class="dl-progress-head">
+    <span id="dlProgLabel" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Downloading...</span>
+    <span id="dlProgPct" style="color:var(--muted);flex-shrink:0">0%</span>
+  </div>
+  <div class="dl-progress-track"><div id="dlProgFill" class="dl-progress-fill"></div></div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+const SETTINGS_UI = [
+  ['iso', 'ISO'],
+  ['focal', 'Aperture'],
+  ['shtrspeed', 'Shutter'],
+  ['excomp', 'EV Comp'],
+  ['whitebalance', 'White Bal'],
+  ['afmode', 'AF Mode'],
+  ['quality', 'Quality'],
+  ['aspectratio', 'Aspect'],
+  ['liveviewsize', 'Live View'],
+];
+
+let latestState = null;
+let mfTimer = null;
+let zoomActive = false;
+let focusDragging = false;
+let zoomDragging = false;
+let focusInfRatio = 0.875;
+let focusMaxVal = 1024;
+let lensMinMm = 14;
+let lensMaxMm = 42;
+
+function updateFocusUiText(val) {
+  const pos = Number(val);
+  const infVal = Math.round(focusInfRatio * focusMaxVal);
+  const tol = Math.max(10, Math.round(focusMaxVal / 64));
+  const el = document.getElementById('focusValText');
+  if (!el) return;
+  if (pos > infVal + tol) {
+    el.textContent = 'Past \u221E';
+    el.className = 'past-inf';
+  } else if (Math.abs(pos - infVal) <= tol) {
+    el.textContent = '\u221E';
+    el.className = '';
+  } else if (pos <= tol) {
+    el.textContent = 'Near';
+    el.className = '';
+  } else {
+    el.textContent = Math.max(0, Math.min(100, Math.round((pos * 100) / Math.max(1, infVal)))) + '% to \u221E';
+    el.className = '';
+  }
+}
+
+function onFocusSliderInput(val) {
+  focusDragging = true;
+  updateFocusUiText(val);
+}
+
+function onFocusSliderCommit(val) {
+  focusDragging = false;
+  if (!latestState || !latestState.manual_focus_allowed) return;
+  updateFocusUiText(val);
+  post('/api/focus/position', {position: Number(val)}, true);
+}
+
+function jumpFocusInfinity() {
+  if (!latestState || !latestState.manual_focus_allowed) return;
+  const infVal = Math.round(focusInfRatio * focusMaxVal);
+  const sl = document.getElementById('focusSlider');
+  if (sl) sl.value = infVal;
+  updateFocusUiText(infVal);
+  post('/api/focus/position', {position: infVal}, true);
+}
+
+function updateZoomUiText(pct) {
+  const norm = Math.max(0, Math.min(1, Number(pct) / 100));
+  const el = document.getElementById('zoomValText');
+  if (!el) return;
+  if (lensMinMm > 0 && lensMaxMm > lensMinMm) {
+    el.textContent = Math.round(lensMinMm + norm * (lensMaxMm - lensMinMm)) + ' mm';
+  } else {
+    el.textContent = Math.round(norm * 100) + '%';
+  }
+}
+
+function onZoomSliderInput(val) {
+  zoomDragging = true;
+  updateZoomUiText(val);
+}
+
+function onZoomSliderCommit(val) {
+  zoomDragging = false;
+  if (!latestState || !latestState.power_zoom_allowed) return;
+  updateZoomUiText(val);
+  post('/api/zoom/position', {norm: Number(val) / 100}, true);
+}
+
+function formatVal(key, v) {
+  if (!v) return '--';
+  if (key === 'shtrspeed' && String(v) === '16384/256') return 'B (Bulb)';
+  if (key === 'excomp' && /^-?\d+$/.test(String(v))) {
+    const n = Number(v);
+    return n === 0 ? '0 EV' : (n > 0 ? '+' + n + ' EV' : n + ' EV');
+  }
+  const m = String(v).match(/^(-?\d+)\/(\d+)$/);
+  if (key === 'focal' && m && Number(m[2]) === 256) {
+    const f = Math.pow(2, (Number(m[1]) / 256) / 2);
+    return 'F' + (f >= 10 ? Math.round(f) : f.toFixed(1));
+  }
+  if (key === 'shtrspeed' && m && Number(m[2]) === 256) {
+    let n = Number(m[1]);
+    if (n >= 2147483648) n -= 4294967296;
+    else if (n >= 32768 && n < 65536) n -= 65536;
+    const tv = n / 256;
+    if (tv < -10 || tv > 20) return v;
+    if (tv <= 0.01) {
+      const sec = Math.pow(2, -tv);
+      const stdSlow = [1,1.3,1.6,2,2.5,3.2,4,5,6,8,10,13,15,20,25,30,40,50,60];
+      let best = sec, bestErr = 1;
+      for (const s of stdSlow) {
+        const err = Math.abs(sec - s) / s;
+        if (err < 0.08 && err < bestErr) { bestErr = err; best = s; }
+      }
+      return (best >= 10 || Math.abs(best - Math.round(best)) < 0.05 ? Math.round(best) : best.toFixed(1)) + '"';
+    }
+    const inv = Math.pow(2, tv);
+    const std = [2,3,4,5,6,8,10,13,15,20,25,30,40,50,60,80,100,125,160,200,250,320,400,500,640,800,1000,1250,1600,2000,2500,3200,4000,5000,6400,8000,16000];
+    let best = Math.round(inv), bestErr = 1;
+    for (const s of std) {
+      const err = Math.abs(inv - s) / s;
+      if (err < 0.06 && err < bestErr) { bestErr = err; best = s; }
+    }
+    return '1/' + best;
+  }
+  if (key === 'excomp' && m && Number(m[2]) === 3) {
+    const n = Number(m[1]);
+    if (n === 0) return '0 EV';
+    const sign = n > 0 ? '+' : '-';
+    const a = Math.abs(n), w = Math.floor(a / 3), r = a % 3;
+    if (r === 0) return sign + w + ' EV';
+    if (w === 0) return sign + r + '/3 EV';
+    return sign + w + ' ' + r + '/3 EV';
+  }
+  return v;
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function startHoldFocus(dir, ev) {
+  if (ev) ev.preventDefault();
+  if (!latestState || !latestState.manual_focus_allowed) return;
+  stopHoldFocus();
+  post('/api/focus', {direction: dir}, true);
+  mfTimer = setInterval(() => post('/api/focus', {direction: dir}, true), 180);
+}
+function stopHoldFocus() {
+  if (mfTimer) { clearInterval(mfTimer); mfTimer = null; }
+}
+function startHoldZoom(dir, ev) {
+  if (ev) ev.preventDefault();
+  if (!latestState || !latestState.power_zoom_allowed) return;
+  zoomActive = true;
+  post('/api/zoom', {direction: dir}, true);
+}
+function stopHoldZoom() {
+  if (zoomActive) { zoomActive = false; post('/api/zoom', {direction: 'zoomstop'}, true); }
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 1800);
+}
+
+async function post(url, body = {}, silent = false) {
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (!silent) toast('OK');
+    setTimeout(refreshState, 200);
+  } catch (e) {
+    toast('Error: ' + e.message);
+  }
+}
+
+function showTab(name) {
+  document.getElementById('tabLive').classList.toggle('active', name === 'live');
+  document.getElementById('tabGallery').classList.toggle('active', name === 'gallery');
+  document.getElementById('panelLive').classList.toggle('active', name === 'live');
+  document.getElementById('panelGallery').classList.toggle('active', name === 'gallery');
+  if (name === 'gallery') {
+    loadGallery();
+  } else {
+    post('/api/liveview/start', {}, true);
+    document.getElementById('vfImg').src = '/api/liveview/mjpeg?t=' + Date.now();
+  }
+}
+
+function onTapAf(ev) {
+  const rect = document.getElementById('vfWrap').getBoundingClientRect();
+  const x = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+  const y = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+  const ring = document.getElementById('afRing');
+  ring.style.left = (x * 100) + '%';
+  ring.style.top = (y * 100) + '%';
+  ring.style.opacity = '1';
+  setTimeout(() => ring.style.opacity = '0', 900);
+  post('/api/touchaf', {x, y});
+}
+
+function toggleRec() {
+  const rec = !(latestState && latestState.recording);
+  post('/api/video', {start: rec});
+}
+
+function buildControls(state) {
+  const grid = document.getElementById('controlsGrid');
+  if (!grid.dataset.built) {
+    grid.innerHTML = SETTINGS_UI.map(([key, label]) => `
+      <div class="ctrl">
+        <label for="sel_${key}">${label}</label>
+        <select id="sel_${key}" onchange="post('/api/setting',{type:'${key}',value:this.value})"></select>
+      </div>
+    `).join('');
+    grid.dataset.built = '1';
+  }
+  const opts = state.menu_options || {};
+  const vals = state.settings || {};
+  const disabled = new Set(state.disabled_settings || []);
+  for (const [key] of SETTINGS_UI) {
+    const sel = document.getElementById('sel_' + key);
+    if (!sel) continue;
+    sel.disabled = disabled.has(key);
+    const list = opts[key] || [];
+    const cur = vals[key] || '';
+    const sig = list.join('|');
+    if (sel.dataset.sig !== sig) {
+      sel.innerHTML = list.map(v => `<option value="${v}">${formatVal(key, v)}</option>`).join('');
+      sel.dataset.sig = sig;
+    }
+    if (cur && [...sel.options].some(o => o.value === cur)) {
+      sel.value = cur;
+    }
+  }
+}
+
+async function refreshState() {
+  try {
+    const r = await fetch('/api/state');
+    const st = await r.json();
+    latestState = st;
+    document.getElementById('connDot').classList.toggle('ok', !!st.connected);
+    document.getElementById('pillBatt').textContent = 'BATT ' + (st.battery || '--');
+    document.getElementById('pillRem').textContent = 'REM ' + (st.remain_capacity || '--');
+    const s = st.settings || {};
+    const disabled = new Set(st.disabled_settings || []);
+    document.getElementById('hudIso').textContent = 'ISO ' + (s.iso || '--');
+    document.getElementById('hudAperture').textContent = formatVal('focal', s.focal) + (disabled.has('focal') ? ' (Auto)' : '');
+    document.getElementById('hudShutter').textContent = formatVal('shtrspeed', s.shtrspeed) + (disabled.has('shtrspeed') ? ' (Auto)' : '');
+    document.getElementById('hudEv').textContent = formatVal('excomp', s.excomp || '0');
+    document.getElementById('hudWb').textContent = 'WB ' + (s.whitebalance || '--');
+    const btnRec = document.getElementById('btnRec');
+    btnRec.classList.toggle('active', !!st.recording);
+    btnRec.textContent = st.recording ? 'STOP REC' : 'REC';
+    buildControls(st);
+
+    // Sync Focus & Zoom sliders (fail-safe: rely on server's manual_focus_allowed / power_zoom_allowed)
+    const mfAvail = !!st.manual_focus_allowed;
+    const fSec = document.getElementById('focusSection');
+    if (fSec) fSec.classList.toggle('zoom-disabled', !mfAvail);
+    const fInfBtn = document.getElementById('btnFocusInf');
+    if (fInfBtn) fInfBtn.disabled = !mfAvail;
+
+    focusMaxVal = Math.max(1, Number(st.focus_max || 1024));
+    focusInfRatio = Math.max(0.55, Math.min(0.98, Number(st.focus_infinity_ratio || 0.875)));
+    const infPct = (focusInfRatio * 100).toFixed(2) + '%';
+    const wrap = document.getElementById('focusTrackWrap');
+    if (wrap) wrap.style.setProperty('--inf-pct', infPct);
+    const mark = document.getElementById('focusInfMark');
+    if (mark) mark.style.left = infPct;
+    const tick = document.getElementById('focusInfTick');
+    if (tick) tick.style.left = infPct;
+    const fSl = document.getElementById('focusSlider');
+    if (fSl) {
+      fSl.max = focusMaxVal;
+      fSl.disabled = !mfAvail;
+      if (!focusDragging) {
+        fSl.value = Math.max(0, Math.min(focusMaxVal, Number(st.focus_pos ?? 512)));
+        if (!mfAvail) {
+          const el = document.getElementById('focusValText');
+          if (el) { el.textContent = 'AF mode (switch to MF)'; el.className = ''; }
+        } else {
+          updateFocusUiText(fSl.value);
+        }
+      }
+    }
+
+    lensMinMm = Number(st.lens_min_mm || 0);
+    lensMaxMm = Number(st.lens_max_mm || 0);
+    const pzSupported = !!st.power_zoom_allowed;
+    const zSec = document.getElementById('zoomSection');
+    if (zSec) zSec.classList.toggle('zoom-disabled', !pzSupported);
+    const zMin = document.getElementById('zoomMinLbl');
+    const zMax = document.getElementById('zoomMaxLbl');
+    if (zMin && zMax) {
+      if (lensMinMm > 0 && lensMaxMm > lensMinMm) {
+        zMin.textContent = lensMinMm + 'mm';
+        zMax.textContent = lensMaxMm + 'mm';
+      } else {
+        zMin.textContent = 'W';
+        zMax.textContent = 'T';
+      }
+    }
+    const zSl = document.getElementById('zoomSlider');
+    if (zSl) {
+      zSl.disabled = !pzSupported;
+      if (!zoomDragging) {
+        zSl.value = Math.round(Math.max(0, Math.min(1, Number(st.zoom_norm || 0))) * 100);
+        if (!pzSupported) {
+          document.getElementById('zoomValText').textContent =
+            (lensMinMm > 0 && lensMaxMm > lensMinMm) ? `${lensMinMm}–${lensMaxMm} mm (Manual Zoom)` : 'Not supported';
+        } else {
+          updateZoomUiText(zSl.value);
+        }
+      }
+    }
+  } catch (_) {}
+}
+
+let rawObserver = null;
+let galleryItems = [];
+let galleryRenderedCount = 0;
+const GALLERY_PAGE_SIZE = 24;
+let selectMode = false;
+let selectedIds = new Set();
+let rawAvailMap = new Map();
+let rawCheckQueue = [];
+let rawCheckActive = 0;
+let dlBusy = false;
+
+function setDlProgress(visible, label = '', pct = -1) {
+  const box = document.getElementById('dlProgress');
+  const fill = document.getElementById('dlProgFill');
+  box.classList.toggle('show', visible);
+  box.classList.toggle('above-batch', selectMode);
+  if (!visible) return;
+  document.getElementById('dlProgLabel').textContent = label;
+  if (pct < 0) {
+    document.getElementById('dlProgPct').textContent = '...';
+    fill.classList.add('indeterminate');
+    fill.style.width = '';
+  } else {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    document.getElementById('dlProgPct').textContent = clamped + '%';
+    fill.classList.remove('indeterminate');
+    fill.style.width = clamped + '%';
+  }
+}
+
+async function downloadOneWithProgress(proxyUrl, filename, prefixLabel = '') {
+  const label = prefixLabel ? `${prefixLabel} ${filename}` : `Downloading ${filename}`;
+  setDlProgress(true, label, -1);
+  const resp = await fetch(proxyUrl);
+  if (!resp.ok) {
+    throw new Error('HTTP ' + resp.status);
+  }
+  const total = Number(resp.headers.get('Content-Length') || '0');
+  if (!resp.body || !resp.body.getReader) {
+    const blob = await resp.blob();
+    triggerBlobSave(blob, filename);
+    return;
+  }
+  const reader = resp.body.getReader();
+  const chunks = [];
+  let received = 0;
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.byteLength;
+    if (total > 0) {
+      setDlProgress(true, label, (received / total) * 100);
+    } else {
+      const mb = (received / (1024 * 1024)).toFixed(1);
+      setDlProgress(true, `${label} (${mb} MB)`, -1);
+    }
+  }
+  const mime = resp.headers.get('Content-Type') || 'application/octet-stream';
+  triggerBlobSave(new Blob(chunks, {type: mime}), filename);
+}
+
+function triggerBlobSave(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+}
+
+async function singleDownload(ev, proxyUrl, filename) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (dlBusy) { toast('Download already in progress'); return; }
+  dlBusy = true;
+  try {
+    await downloadOneWithProgress(proxyUrl, filename);
+    toast('Saved ' + filename);
+  } catch (e) {
+    toast('Download failed: ' + e.message);
+  } finally {
+    dlBusy = false;
+    setDlProgress(false);
+  }
+}
+
+function toggleSelectMode() {
+  selectMode = !selectMode;
+  document.getElementById('galleryGrid').classList.toggle('select-mode', selectMode);
+  document.getElementById('btnSelectMode').classList.toggle('btn-primary', selectMode);
+  document.getElementById('btnSelectMode').textContent = selectMode ? 'Done' : 'Select';
+  document.getElementById('batchBar').classList.toggle('show', selectMode);
+  if (!selectMode) clearBatchSelection();
+  else updateBatchBar();
+}
+
+function toggleCardSelect(id, cardEl) {
+  if (!selectMode) return;
+  if (selectedIds.has(id)) {
+    selectedIds.delete(id);
+    cardEl.classList.remove('selected');
+  } else {
+    selectedIds.add(id);
+    cardEl.classList.add('selected');
+  }
+  updateBatchBar();
+}
+
+function clearBatchSelection() {
+  selectedIds.clear();
+  document.querySelectorAll('#galleryGrid .card.selected').forEach(c => c.classList.remove('selected'));
+  updateBatchBar();
+}
+
+function updateBatchBar() {
+  const n = selectedIds.size;
+  document.getElementById('batchCount').textContent = n + ' selected';
+  const btn = document.getElementById('btnBatchDl');
+  btn.textContent = n > 0 ? `Download (${n})` : 'Download';
+  btn.disabled = (n === 0 || dlBusy);
+
+  const fmtSel = document.getElementById('batchFormat');
+  const chosen = galleryItems.filter(it => selectedIds.has(it.id));
+  const hasRawCandidate = chosen.length === 0 || chosen.some(it =>
+    it.media_type === 'image' && it.raw_url && it.raw_url !== it.url &&
+    !(rawAvailMap.has(it.raw_url) && !rawAvailMap.get(it.raw_url).available)
+  );
+  for (const opt of fmtSel.options) {
+    if (opt.value === 'raw' || opt.value === 'both') {
+      opt.disabled = !hasRawCandidate;
+    }
+  }
+  if (!hasRawCandidate && fmtSel.value !== 'orig') {
+    fmtSel.value = 'orig';
+  }
+}
+
+async function downloadBatchSelected() {
+  if (dlBusy || selectedIds.size === 0) return;
+  const fmt = document.getElementById('batchFormat').value;
+  const chosen = galleryItems.filter(it => selectedIds.has(it.id));
+  const tasks = [];
+  for (const it of chosen) {
+    const isPhoto = it.media_type === 'image';
+    const rawKnownAbsent = it.raw_url && rawAvailMap.has(it.raw_url) && !rawAvailMap.get(it.raw_url).available;
+    if (fmt === 'orig' || fmt === 'both') {
+      tasks.push({
+        url: '/api/media/proxy?download=1&name=' + encodeURIComponent(it.title) + '&url=' + encodeURIComponent(it.url),
+        name: it.title,
+      });
+    }
+    if ((fmt === 'raw' || fmt === 'both') && isPhoto && it.raw_url && it.raw_url !== it.url && !rawKnownAbsent) {
+      const rawName = it.title.replace(/\.[^.]+$/, '') + '.RW2';
+      tasks.push({
+        url: '/api/media/proxy?download=1&name=' + encodeURIComponent(rawName) + '&url=' + encodeURIComponent(it.raw_url),
+        name: rawName,
+      });
+    }
+  }
+  if (!tasks.length) { toast('No matching files selected'); return; }
+
+  dlBusy = true;
+  updateBatchBar();
+  let saved = 0, skipped = 0;
+  try {
+    for (let i = 0; i < tasks.length; ++i) {
+      try {
+        await downloadOneWithProgress(tasks[i].url, tasks[i].name, `(${i + 1}/${tasks.length})`);
+        saved++;
+      } catch (_) {
+        skipped++;
+      }
+      await new Promise(r => setTimeout(r, 250));
+    }
+    toast(`Saved ${saved}` + (skipped ? `, skipped ${skipped}` : ''));
+  } finally {
+    dlBusy = false;
+    setDlProgress(false);
+    updateBatchBar();
+  }
+}
+
+function renderRawButton(el, rawUrl, rawName, size) {
+  const mb = size ? ' (' + (size / (1024 * 1024)).toFixed(1) + ' MB)' : '';
+  const href = '/api/media/proxy?download=1&name=' + encodeURIComponent(rawName) + '&url=' + encodeURIComponent(rawUrl);
+  const a = document.createElement('a');
+  a.className = 'btn';
+  a.href = href;
+  a.textContent = 'RAW (.RW2)' + mb;
+  a.addEventListener('click', (ev) => singleDownload(ev, href, rawName));
+  el.replaceChildren(a);
+}
+
+function pumpRawQueue() {
+  while (rawCheckActive < 2 && rawCheckQueue.length > 0) {
+    const el = rawCheckQueue.shift();
+    if (!el || !el.isConnected) continue;
+    const rawUrl = el.dataset.rawUrl;
+    const rawName = el.dataset.rawName;
+    if (!rawUrl) continue;
+    rawCheckActive++;
+    fetch('/api/media/check-raw?url=' + encodeURIComponent(rawUrl))
+      .then(r => r.json())
+      .then(info => {
+        rawAvailMap.set(rawUrl, info);
+        if (info.available && el.isConnected) {
+          renderRawButton(el, rawUrl, rawName, info.size);
+        }
+        if (selectMode) updateBatchBar();
+      })
+      .catch(() => {})
+      .finally(() => {
+        rawCheckActive--;
+        pumpRawQueue();
+      });
+  }
+}
+
+function observeRawButtons(container) {
+  if (!rawObserver && 'IntersectionObserver' in window) {
+    rawObserver = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) {
+          rawObserver.unobserve(e.target);
+          rawCheckQueue.push(e.target);
+          pumpRawQueue();
+        }
+      }
+    }, {rootMargin: '80px'});
+  }
+  const slots = (container || document).querySelectorAll('.raw-slot[data-raw-url]:not([data-queued])');
+  slots.forEach(el => {
+    el.dataset.queued = '1';
+    const cached = rawAvailMap.get(el.dataset.rawUrl);
+    if (cached) {
+      if (cached.available) {
+        renderRawButton(el, el.dataset.rawUrl, el.dataset.rawName, cached.size);
+      }
+      return;
+    }
+    if (rawObserver) rawObserver.observe(el);
+    else { rawCheckQueue.push(el); pumpRawQueue(); }
+  });
+}
+
+function renderCardHtml(it) {
+  const thumb = '/api/media/proxy?url=' + encodeURIComponent(it.thumbnail_url || it.url);
+  const dl = '/api/media/proxy?download=1&name=' + encodeURIComponent(it.title) + '&url=' + encodeURIComponent(it.url);
+  const rawName = it.title.replace(/\.[^.]+$/, '') + '.RW2';
+  const rawSlot = (it.raw_url && it.raw_url !== it.url)
+    ? `<div class="raw-slot" data-raw-url="${esc(it.raw_url)}" data-raw-name="${esc(rawName)}"></div>`
+    : '';
+  const kb = it.size ? Math.round(it.size / 1024) + ' KB' : '';
+  const selCls = selectedIds.has(it.id) ? ' selected' : '';
+  return `
+    <div class="card${selCls}" data-id="${esc(it.id)}" onclick="toggleCardSelect(this.dataset.id, this)">
+      <div class="card-check">&#10003;</div>
+      <img loading="lazy" decoding="async" src="${esc(thumb)}" alt="${esc(it.title)}">
+      <div class="card-body">
+        <div class="card-title">${esc(it.title)}</div>
+        <div class="card-meta">${esc(it.resolution || it.media_type)} ${kb ? '• ' + esc(kb) : ''}</div>
+        <a class="btn btn-primary" href="${esc(dl)}" data-name="${esc(it.title)}" onclick="singleDownload(event, this.getAttribute('href'), this.dataset.name)">Download</a>
+        ${rawSlot}
+      </div>
+    </div>
+  `;
+}
+
+function renderNextGalleryBatch() {
+  const grid = document.getElementById('galleryGrid');
+  const slice = galleryItems.slice(galleryRenderedCount, galleryRenderedCount + GALLERY_PAGE_SIZE);
+  if (slice.length) {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = slice.map(renderCardHtml).join('');
+    while (tmp.firstElementChild) {
+      grid.appendChild(tmp.firstElementChild);
+    }
+    galleryRenderedCount += slice.length;
+    observeRawButtons(grid);
+  }
+  const remaining = galleryItems.length - galleryRenderedCount;
+  const wrap = document.getElementById('loadMoreWrap');
+  wrap.style.display = remaining > 0 ? 'block' : 'none';
+  if (remaining > 0) {
+    document.getElementById('btnLoadMore').textContent = `Load More (${remaining} remaining)`;
+  }
+}
+
+async function loadGallery(forceRefresh = false) {
+  document.getElementById('galleryCount').textContent = forceRefresh ? 'Refreshing SD card...' : 'Loading SD card...';
+  try {
+    const r = await fetch('/api/media' + (forceRefresh ? '?refresh=1' : ''));
+    const data = await r.json();
+    const items = data.items || [];
+    galleryItems = items;
+    galleryRenderedCount = 0;
+    rawCheckQueue = [];
+    if (rawObserver) rawObserver.disconnect();
+    document.getElementById('galleryCount').textContent = items.length + ' items on camera';
+    document.getElementById('galleryGrid').innerHTML = '';
+    renderNextGalleryBatch();
+    updateBatchBar();
+  } catch (e) {
+    document.getElementById('galleryCount').textContent = 'Failed to load gallery';
+  }
+}
+
+refreshState();
+setInterval(refreshState, 2500);
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LumiRelay
+GenericName=Lumix Camera Remote Control
+Comment=Native KDE/Qt live control and image/RAW transfer for Panasonic Lumix cameras
+Exec=/home/user/.gemini/antigravity/scratch/lumix-gh4-control/build/lumirelay
+Icon=lumirelay
+Terminal=false
+Categories=Graphics;Photography;Qt;KDE;
+StartupWMClass=lumirelay

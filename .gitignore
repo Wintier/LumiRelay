@@ -1,0 +1,27 @@
+# Build artifacts
+build/
+build-*/
+build-tools/
+dist/
+*.AppImage
+*.AppImage.tmp
+
+# CMake / Ninja / Qt
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+cmake_install.cmake
+compile_commands.json
+Testing/
+*.o
+*.a
+*.so
+*.moc
+*_autogen/
+
+# Editor / OS clutter
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

@@ -518,6 +518,7 @@ function showTab(name) {
 }
 
 function onTapAf(ev) {
+  if (!latestState || !latestState.touch_af_allowed) return;
   const rect = document.getElementById('vfWrap').getBoundingClientRect();
   const x = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
   const y = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));

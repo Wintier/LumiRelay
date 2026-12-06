@@ -100,6 +100,29 @@ struct CameraState {
         return connected && mode == QLatin1String("rec") && powerZoomSupported;
     }
 
+    // Fail-safe check: only allow Touch AF (camctrl&type=touch) when mock mode
+    // is active, or when connected in rec mode and confirmed to be in AF mode
+    // (never in MF mode, where type=touch opens the camera's MF magnify overlay
+    // with no remote way to close it).
+    bool isTouchAfAllowed() const {
+        if (mockMode) {
+            return true;
+        }
+        if (!connected || mode != QLatin1String("rec")) {
+            return false;
+        }
+        if (isManualFocusAllowed()) {
+            return false;
+        }
+        const QString fm = settings.value(QStringLiteral("focusmode")).trimmed().toLower();
+        if (!fm.isEmpty()) {
+            return fm != QLatin1String("mf");
+        }
+        // Fallback when a model omits focusmode: allow once menu state has loaded
+        // and afmode is not disabled.
+        return !menuOptions.isEmpty() && !disabledSettings.contains(QStringLiteral("afmode"));
+    }
+
     QJsonObject toJson() const {
         QJsonObject rawObj;
         for (auto it = rawState.cbegin(); it != rawState.cend(); ++it) {
@@ -146,6 +169,7 @@ struct CameraState {
             {QStringLiteral("power_zoom"), powerZoomSupported},
             {QStringLiteral("manual_focus_allowed"), isManualFocusAllowed()},
             {QStringLiteral("power_zoom_allowed"), isPowerZoomAllowed()},
+            {QStringLiteral("touch_af_allowed"), isTouchAfAllowed()},
         };
     }
 };

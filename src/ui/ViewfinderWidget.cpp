@@ -35,6 +35,7 @@ void ViewfinderWidget::setCameraState(const CameraState &state) {
     }
     m_wasRecording = state.recording;
     m_state = state;
+    setCursor(m_state.isTouchAfAllowed() ? Qt::CrossCursor : Qt::ArrowCursor);
     update();
 }
 
@@ -74,7 +75,7 @@ QRect ViewfinderWidget::computeImageRect() const {
 }
 
 void ViewfinderWidget::mousePressEvent(QMouseEvent *event) {
-    if (event->button() != Qt::LeftButton || m_frame.isNull()) {
+    if (event->button() != Qt::LeftButton || m_frame.isNull() || !m_state.isTouchAfAllowed()) {
         QWidget::mousePressEvent(event);
         return;
     }

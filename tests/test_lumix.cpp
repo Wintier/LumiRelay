@@ -535,11 +535,13 @@ private slots:
         // Disconnected: fail-safe false
         QVERIFY(!st.isManualFocusAllowed());
         QVERIFY(!st.isPowerZoomAllowed());
+        QVERIFY(!st.isTouchAfAllowed());
 
         // Mock mode: allowed
         st.mockMode = true;
         QVERIFY(st.isManualFocusAllowed());
         QVERIFY(st.isPowerZoomAllowed());
+        QVERIFY(st.isTouchAfAllowed());
 
         // Real camera connected in rec mode before curmenu loads: fail-safe false!
         st.mockMode = false;
@@ -547,28 +549,37 @@ private slots:
         st.mode = QStringLiteral("rec");
         QVERIFY(!st.isManualFocusAllowed());
         QVERIFY(!st.isPowerZoomAllowed());
+        QVERIFY(!st.isTouchAfAllowed());
 
-        // AF modes: strictly blocked
+        // AF modes: manual focus strictly blocked, touch AF allowed
         for (const QString &fm : {QStringLiteral("afs"), QStringLiteral("aff"), QStringLiteral("afc")}) {
             st.settings.insert(QStringLiteral("focusmode"), fm);
             QVERIFY(!st.isManualFocusAllowed());
+            QVERIFY(st.isTouchAfAllowed());
         }
+        QCOMPARE(st.toJson().value(QStringLiteral("touch_af_allowed")).toBool(), true);
 
-        // MF mode in rec: allowed
+        // MF mode in rec: manual focus allowed, touch AF strictly blocked (avoids MF magnify)
         st.settings.insert(QStringLiteral("focusmode"), QStringLiteral("mf"));
         QVERIFY(st.isManualFocusAllowed());
+        QVERIFY(!st.isTouchAfAllowed());
         QCOMPARE(st.toJson().value(QStringLiteral("manual_focus_allowed")).toBool(), true);
+        QCOMPARE(st.toJson().value(QStringLiteral("touch_af_allowed")).toBool(), false);
 
-        // MF mode in play (gallery): blocked
+        // MF mode in play (gallery): both blocked
         st.mode = QStringLiteral("play");
         QVERIFY(!st.isManualFocusAllowed());
+        QVERIFY(!st.isTouchAfAllowed());
 
         // Fallback when focusmode omitted: only allowed if afmode is disabled in curmenu
         st.mode = QStringLiteral("rec");
         st.settings.remove(QStringLiteral("focusmode"));
+        st.menuOptions.insert(QStringLiteral("afmode"), {QStringLiteral("1area")});
         QVERIFY(!st.isManualFocusAllowed());
+        QVERIFY(st.isTouchAfAllowed());
         st.disabledSettings.append(QStringLiteral("afmode"));
         QVERIFY(st.isManualFocusAllowed());
+        QVERIFY(!st.isTouchAfAllowed());
 
         // Power zoom guard
         st.powerZoomSupported = true;

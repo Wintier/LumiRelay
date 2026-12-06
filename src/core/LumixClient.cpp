@@ -518,6 +518,9 @@ void LumixClient::halfPressAf() {
         emit statusMessage(QStringLiteral("Center AF triggered (simulated)"));
         return;
     }
+    if (!m_state.isTouchAfAllowed()) {
+        return;
+    }
     // On the GH4, center Touch AF reliably engages autofocus
     touchAf(0.5, 0.5);
     emit statusMessage(QStringLiteral("Autofocus triggered"));
@@ -563,7 +566,7 @@ void LumixClient::touchAf(double xNorm, double yNorm) {
         emit statusMessage(QStringLiteral("Touch AF (%1, %2)").arg(x).arg(y));
         return;
     }
-    if (!m_state.connected || m_state.mode != QLatin1String("rec")) {
+    if (!m_state.isTouchAfAllowed()) {
         return;
     }
     camCgiGet({

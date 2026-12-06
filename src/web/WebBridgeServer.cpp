@@ -316,6 +316,10 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
     }
 
     if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/touchaf")) {
+        if (!m_client->state().isTouchAfAllowed()) {
+            sendJson(socket, 409, {{QStringLiteral("error"), QStringLiteral("Touch AF is disabled in Manual Focus mode")}});
+            return;
+        }
         const QJsonObject j = parseJsonBody(req.body);
         m_client->touchAf(j.value(QStringLiteral("x")).toDouble(0.5),
                           j.value(QStringLiteral("y")).toDouble(0.5));

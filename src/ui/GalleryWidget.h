@@ -35,6 +35,9 @@ private slots:
     void onItemChanged(QListWidgetItem *item);
     void selectAllChecked();
     void clearAllChecked();
+    void onPrevPage();
+    void onNextPage();
+    void onShowAllToggled(bool showAll);
     void chooseDownloadDir();
     void downloadSelected();
     void downloadAllNew();
@@ -54,6 +57,7 @@ private:
     };
 
     void rebuildGrid();
+    void updatePaginationUi();
     void pumpThumbQueue();
     void clearCaches();
     void updateDownloadFormatOptions();
@@ -97,7 +101,15 @@ private:
     bool m_selectMode = false;
 
     QListWidget *m_grid = nullptr;
+    QWidget *m_pageBar = nullptr;
+    QPushButton *m_prevPageBtn = nullptr;
+    QPushButton *m_nextPageBtn = nullptr;
+    QLabel *m_pageLabel = nullptr;
+    QPushButton *m_showAllBtn = nullptr;
     QSplitter *m_splitter = nullptr;
+    static constexpr int kPageSize = 18;
+    int m_currentPage = 0;
+    bool m_showAll = false;
     QLabel *m_previewLabel = nullptr;
     QLabel *m_metaLabel = nullptr;
     QProgressBar *m_progress = nullptr;

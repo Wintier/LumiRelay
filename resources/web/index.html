@@ -69,6 +69,7 @@
     border-radius: 8px; padding: 12px 10px; font-size: 14px; font-weight: 600; cursor: pointer;
   }
   .btn:active { opacity: 0.78; }
+  .btn:disabled { opacity: 0.4; cursor: default; pointer-events: none; }
   .btn-primary { background: var(--accent); color: #0c141a; border-color: var(--accent); }
   .btn-rec { background: #3b1c20; border-color: var(--danger); color: #ff8e99; }
   .btn-rec.active { background: var(--danger); color: #fff; }
@@ -295,9 +296,14 @@
         <button class="btn" style="padding:8px 14px" onclick="loadGallery(true)">Refresh</button>
       </div>
     </div>
-    <div id="galleryGrid" class="gallery-grid" style="padding-bottom:16px"></div>
-    <div id="loadMoreWrap" style="text-align:center;padding:12px 0 80px;display:none">
-      <button id="btnLoadMore" class="btn" style="padding:10px 22px" onclick="renderNextGalleryBatch()">Load More</button>
+    <div id="galleryGrid" class="gallery-grid" style="padding-bottom:12px"></div>
+    <div id="galleryPager" style="display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 0 80px">
+      <div style="display:flex;align-items:center;gap:8px">
+        <button id="btnPrevPage" class="btn" style="padding:8px 14px" onclick="changeGalleryPage(-1)">&lsaquo; Prev</button>
+        <span id="galleryPageInfo" style="font-size:13px;color:var(--muted)">Page 1 / 1</span>
+        <button id="btnNextPage" class="btn" style="padding:8px 14px" onclick="changeGalleryPage(1)">Next &rsaquo;</button>
+      </div>
+      <button id="btnShowAll" class="btn" style="padding:8px 14px" onclick="toggleGalleryShowAll()">Show All</button>
     </div>
   </section>
 </main>
@@ -651,8 +657,9 @@ async function refreshState() {
 
 let rawObserver = null;
 let galleryItems = [];
-let galleryRenderedCount = 0;
-const GALLERY_PAGE_SIZE = 24;
+let galleryPage = 0;
+let galleryShowAll = false;
+const GALLERY_PAGE_SIZE = 18;
 let selectMode = false;
 let selectedIds = new Set();
 let rawAvailMap = new Map();
@@ -920,24 +927,53 @@ function renderCardHtml(it) {
   `;
 }
 
-function renderNextGalleryBatch() {
+function renderGalleryPage() {
   const grid = document.getElementById('galleryGrid');
-  const slice = galleryItems.slice(galleryRenderedCount, galleryRenderedCount + GALLERY_PAGE_SIZE);
-  if (slice.length) {
-    const tmp = document.createElement('div');
-    tmp.innerHTML = slice.map(renderCardHtml).join('');
-    while (tmp.firstElementChild) {
-      grid.appendChild(tmp.firstElementChild);
-    }
-    galleryRenderedCount += slice.length;
-    observeRawButtons(grid);
+  rawCheckQueue = [];
+  if (rawObserver) rawObserver.disconnect();
+  const total = galleryItems.length;
+  const totalPages = Math.max(1, Math.ceil(total / GALLERY_PAGE_SIZE));
+  galleryPage = Math.max(0, Math.min(galleryPage, totalPages - 1));
+  const start = galleryShowAll ? 0 : galleryPage * GALLERY_PAGE_SIZE;
+  const end = galleryShowAll ? total : Math.min(total, start + GALLERY_PAGE_SIZE);
+  const slice = galleryItems.slice(start, end);
+  grid.innerHTML = slice.map(renderCardHtml).join('');
+  observeRawButtons(grid);
+
+  const pager = document.getElementById('galleryPager');
+  const needsPaging = total > GALLERY_PAGE_SIZE;
+  pager.style.display = needsPaging ? 'flex' : 'none';
+  if (needsPaging) {
+    const prevBtn = document.getElementById('btnPrevPage');
+    const nextBtn = document.getElementById('btnNextPage');
+    const infoEl = document.getElementById('galleryPageInfo');
+    const allBtn = document.getElementById('btnShowAll');
+    prevBtn.style.display = galleryShowAll ? 'none' : '';
+    nextBtn.style.display = galleryShowAll ? 'none' : '';
+    prevBtn.disabled = galleryPage <= 0;
+    nextBtn.disabled = galleryPage + 1 >= totalPages;
+    infoEl.textContent = galleryShowAll
+      ? `All ${total} items`
+      : `Page ${galleryPage + 1} / ${totalPages}`;
+    allBtn.textContent = galleryShowAll ? 'Paginate (18/page)' : 'Show All';
+    allBtn.classList.toggle('btn-primary', galleryShowAll);
   }
-  const remaining = galleryItems.length - galleryRenderedCount;
-  const wrap = document.getElementById('loadMoreWrap');
-  wrap.style.display = remaining > 0 ? 'block' : 'none';
-  if (remaining > 0) {
-    document.getElementById('btnLoadMore').textContent = `Load More (${remaining} remaining)`;
-  }
+  document.getElementById('galleryCount').textContent = (needsPaging && !galleryShowAll)
+    ? `Showing ${start + 1}–${end} of ${total} items`
+    : `${total} items on camera`;
+}
+
+function changeGalleryPage(delta) {
+  if (galleryShowAll) return;
+  galleryPage += delta;
+  renderGalleryPage();
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+function toggleGalleryShowAll() {
+  galleryShowAll = !galleryShowAll;
+  if (!galleryShowAll) galleryPage = 0;
+  renderGalleryPage();
 }
 
 async function loadGallery(forceRefresh = false) {
@@ -947,12 +983,8 @@ async function loadGallery(forceRefresh = false) {
     const data = await r.json();
     const items = data.items || [];
     galleryItems = items;
-    galleryRenderedCount = 0;
-    rawCheckQueue = [];
-    if (rawObserver) rawObserver.disconnect();
-    document.getElementById('galleryCount').textContent = items.length + ' items on camera';
-    document.getElementById('galleryGrid').innerHTML = '';
-    renderNextGalleryBatch();
+    galleryPage = 0;
+    renderGalleryPage();
     updateBatchBar();
   } catch (e) {
     document.getElementById('galleryCount').textContent = 'Failed to load gallery';

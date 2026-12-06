@@ -59,10 +59,15 @@ GalleryWidget::GalleryWidget(LumixClient *client, QWidget *parent)
     topRow->addWidget(m_dlAllBtn);
     root->addLayout(topRow);
 
-    // Main splitter: Thumbnail grid + Preview & Metadata
+    // Main splitter: Thumbnail grid (+ pagination bar) + Preview & Metadata
     m_splitter = new QSplitter(Qt::Horizontal, this);
 
-    m_grid = new QListWidget(m_splitter);
+    auto *leftPane = new QWidget(m_splitter);
+    auto *leftLayout = new QVBoxLayout(leftPane);
+    leftLayout->setContentsMargins(0, 0, 0, 0);
+    leftLayout->setSpacing(4);
+
+    m_grid = new QListWidget(leftPane);
     m_grid->setViewMode(QListView::IconMode);
     m_grid->setIconSize(QSize(160, 112));
     m_grid->setGridSize(QSize(184, 150));
@@ -70,6 +75,25 @@ GalleryWidget::GalleryWidget(LumixClient *client, QWidget *parent)
     m_grid->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_grid->setMovement(QListView::Static);
     m_grid->setSpacing(6);
+    leftLayout->addWidget(m_grid, 1);
+
+    m_pageBar = new QWidget(leftPane);
+    auto *pageLayout = new QHBoxLayout(m_pageBar);
+    pageLayout->setContentsMargins(0, 2, 0, 2);
+    pageLayout->setSpacing(6);
+    m_prevPageBtn = new QPushButton(QIcon::fromTheme(QStringLiteral("go-previous")), tr("Previous"), m_pageBar);
+    m_nextPageBtn = new QPushButton(QIcon::fromTheme(QStringLiteral("go-next")), tr("Next"), m_pageBar);
+    m_pageLabel = new QLabel(m_pageBar);
+    m_showAllBtn = new QPushButton(tr("Show All"), m_pageBar);
+    m_showAllBtn->setCheckable(true);
+    m_showAllBtn->setToolTip(tr("Show all matching items at once instead of 18 per page"));
+    pageLayout->addWidget(m_prevPageBtn);
+    pageLayout->addWidget(m_pageLabel);
+    pageLayout->addWidget(m_nextPageBtn);
+    pageLayout->addStretch(1);
+    pageLayout->addWidget(m_showAllBtn);
+    m_pageBar->setVisible(false);
+    leftLayout->addWidget(m_pageBar);
 
     auto *rightPane = new QWidget(m_splitter);
     auto *rightLayout = new QVBoxLayout(rightPane);
@@ -87,7 +111,7 @@ GalleryWidget::GalleryWidget(LumixClient *client, QWidget *parent)
     rightLayout->addWidget(m_previewLabel, 1);
     rightLayout->addWidget(m_metaLabel);
 
-    m_splitter->addWidget(m_grid);
+    m_splitter->addWidget(leftPane);
     m_splitter->addWidget(rightPane);
     m_splitter->setStretchFactor(0, 3);
     m_splitter->setStretchFactor(1, 2);
@@ -108,6 +132,9 @@ GalleryWidget::GalleryWidget(LumixClient *client, QWidget *parent)
     connect(m_selectModeBtn, &QPushButton::toggled, this, &GalleryWidget::onSelectModeToggled);
     connect(m_selectAllBtn, &QPushButton::clicked, this, &GalleryWidget::selectAllChecked);
     connect(m_clearSelBtn, &QPushButton::clicked, this, &GalleryWidget::clearAllChecked);
+    connect(m_prevPageBtn, &QPushButton::clicked, this, &GalleryWidget::onPrevPage);
+    connect(m_nextPageBtn, &QPushButton::clicked, this, &GalleryWidget::onNextPage);
+    connect(m_showAllBtn, &QPushButton::toggled, this, &GalleryWidget::onShowAllToggled);
     connect(browseBtn, &QPushButton::clicked, this, &GalleryWidget::chooseDownloadDir);
     connect(m_dlSelectedBtn, &QPushButton::clicked, this, &GalleryWidget::downloadSelected);
     connect(m_dlAllBtn, &QPushButton::clicked, this, &GalleryWidget::downloadAllNew);
@@ -188,10 +215,43 @@ void GalleryWidget::refreshGallery() {
 
 void GalleryWidget::onMediaListReady(const QVector<MediaItem> &items) {
     m_allItems = items;
+    m_currentPage = 0;
     rebuildGrid();
 }
 
 void GalleryWidget::onFilterChanged() {
+    m_currentPage = 0;
+    rebuildGrid();
+}
+
+void GalleryWidget::onPrevPage() {
+    if (m_showAll || m_currentPage <= 0) {
+        return;
+    }
+    --m_currentPage;
+    rebuildGrid();
+}
+
+void GalleryWidget::onNextPage() {
+    if (m_showAll) {
+        return;
+    }
+    const int totalPages = qMax(1, (m_filteredItems.size() + kPageSize - 1) / kPageSize);
+    if (m_currentPage + 1 >= totalPages) {
+        return;
+    }
+    ++m_currentPage;
+    rebuildGrid();
+}
+
+void GalleryWidget::onShowAllToggled(bool showAll) {
+    if (m_showAll == showAll) {
+        return;
+    }
+    m_showAll = showAll;
+    if (!m_showAll) {
+        m_currentPage = 0;
+    }
     rebuildGrid();
 }
 
@@ -381,14 +441,24 @@ void GalleryWidget::rebuildGrid() {
     const QIcon placeholderIcon = QIcon::fromTheme(QStringLiteral("image-x-generic"));
 
     for (const auto &item : m_allItems) {
-        if (!matchesFilter(item)) {
-            continue;
+        if (matchesFilter(item)) {
+            m_filteredItems.append(item);
         }
-        const int rowIdx = m_filteredItems.size();
-        m_filteredItems.append(item);
+    }
+
+    const int totalFiltered = m_filteredItems.size();
+    const int totalPages = qMax(1, (totalFiltered + kPageSize - 1) / kPageSize);
+    m_currentPage = qBound(0, m_currentPage, totalPages - 1);
+
+    const int startIdx = m_showAll ? 0 : (m_currentPage * kPageSize);
+    const int endIdx = m_showAll ? totalFiltered : qMin(totalFiltered, startIdx + kPageSize);
+
+    for (int filteredIdx = startIdx; filteredIdx < endIdx; ++filteredIdx) {
+        const MediaItem &item = m_filteredItems[filteredIdx];
+        const int gridRow = m_grid->count();
 
         auto *lwItem = new QListWidgetItem(placeholderIcon, item.title);
-        lwItem->setData(Qt::UserRole, rowIdx);
+        lwItem->setData(Qt::UserRole, filteredIdx);
         lwItem->setToolTip(item.title);
         if (m_selectMode) {
             lwItem->setFlags(lwItem->flags() | Qt::ItemIsUserCheckable);
@@ -400,27 +470,75 @@ void GalleryWidget::rebuildGrid() {
         if (m_thumbCache.contains(item.id)) {
             lwItem->setIcon(QIcon(m_thumbCache.value(item.id)));
         } else if (m_client && !item.thumbnailUrl.isEmpty()) {
-            m_thumbQueue.append({rowIdx, item.id, item.thumbnailUrl});
+            m_thumbQueue.append({gridRow, item.id, item.thumbnailUrl});
         }
     }
 
-    m_statusLabel->setText(tr("Showing %1 of %2 items on camera SD card.")
-                               .arg(m_filteredItems.size())
-                               .arg(m_allItems.size()));
+    updatePaginationUi();
+
+    if (totalFiltered == 0) {
+        m_statusLabel->setText(tr("Showing 0 of %1 items on camera SD card.").arg(m_allItems.size()));
+    } else if (!m_showAll && totalFiltered > kPageSize) {
+        m_statusLabel->setText(tr("Showing %1–%2 of %3 matching items (%4 total on SD card).")
+                                   .arg(startIdx + 1)
+                                   .arg(endIdx)
+                                   .arg(totalFiltered)
+                                   .arg(m_allItems.size()));
+    } else {
+        m_statusLabel->setText(tr("Showing %1 of %2 items on camera SD card.")
+                                   .arg(totalFiltered)
+                                   .arg(m_allItems.size()));
+    }
     updateCheckedCountUi();
     updateDownloadFormatOptions();
     pumpThumbQueue();
+}
+
+void GalleryWidget::updatePaginationUi() {
+    if (!m_pageBar) {
+        return;
+    }
+    const int totalFiltered = m_filteredItems.size();
+    const bool needsPaging = totalFiltered > kPageSize;
+    m_pageBar->setVisible(needsPaging);
+    if (!needsPaging) {
+        return;
+    }
+    const int totalPages = qMax(1, (totalFiltered + kPageSize - 1) / kPageSize);
+    m_prevPageBtn->setVisible(!m_showAll);
+    m_nextPageBtn->setVisible(!m_showAll);
+    m_prevPageBtn->setEnabled(!m_showAll && m_currentPage > 0);
+    m_nextPageBtn->setEnabled(!m_showAll && (m_currentPage + 1) < totalPages);
+
+    if (m_showAll) {
+        m_pageLabel->setText(tr("Showing all %1 items").arg(totalFiltered));
+    } else {
+        const int startNum = m_currentPage * kPageSize + 1;
+        const int endNum = qMin(totalFiltered, (m_currentPage + 1) * kPageSize);
+        m_pageLabel->setText(tr("Page %1 / %2  (%3–%4 of %5)")
+                                 .arg(m_currentPage + 1)
+                                 .arg(totalPages)
+                                 .arg(startNum)
+                                 .arg(endNum)
+                                 .arg(totalFiltered));
+    }
 }
 
 void GalleryWidget::pumpThumbQueue() {
     constexpr int kMaxThumbConcurrency = 4;
     while (m_client && m_thumbInFlight < kMaxThumbConcurrency && !m_thumbQueue.isEmpty()) {
         const ThumbTask task = m_thumbQueue.takeFirst();
-        if (m_thumbCache.contains(task.itemId)) {
-            if (task.rowIdx < m_grid->count() && task.rowIdx < m_filteredItems.size() &&
-                m_filteredItems[task.rowIdx].id == task.itemId) {
-                m_grid->item(task.rowIdx)->setIcon(QIcon(m_thumbCache.value(task.itemId)));
+        auto applyIconIfMatching = [this, &task](const QPixmap &pm) {
+            if (task.rowIdx >= 0 && task.rowIdx < m_grid->count()) {
+                QListWidgetItem *lw = m_grid->item(task.rowIdx);
+                const int fi = lw->data(Qt::UserRole).toInt();
+                if (fi >= 0 && fi < m_filteredItems.size() && m_filteredItems[fi].id == task.itemId) {
+                    lw->setIcon(QIcon(pm));
+                }
             }
+        };
+        if (m_thumbCache.contains(task.itemId)) {
+            applyIconIfMatching(m_thumbCache.value(task.itemId));
             continue;
         }
         ++m_thumbInFlight;
@@ -434,9 +552,12 @@ void GalleryWidget::pumpThumbQueue() {
                     if (pm.loadFromData(data)) {
                         const QPixmap scaled = pm.scaled(160, 112, Qt::KeepAspectRatio, Qt::FastTransformation);
                         m_thumbCache.insert(task.itemId, scaled);
-                        if (task.rowIdx < m_grid->count() && task.rowIdx < m_filteredItems.size() &&
-                            m_filteredItems[task.rowIdx].id == task.itemId) {
-                            m_grid->item(task.rowIdx)->setIcon(QIcon(scaled));
+                        if (task.rowIdx >= 0 && task.rowIdx < m_grid->count()) {
+                            QListWidgetItem *lw = m_grid->item(task.rowIdx);
+                            const int fi = lw->data(Qt::UserRole).toInt();
+                            if (fi >= 0 && fi < m_filteredItems.size() && m_filteredItems[fi].id == task.itemId) {
+                                lw->setIcon(QIcon(scaled));
+                            }
                         }
                     }
                 }

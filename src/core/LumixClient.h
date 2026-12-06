@@ -63,6 +63,7 @@ public:
 
     // UPnP / DLNA gallery & download
     void listMedia(int start = 0, int maxItems = 1000);
+    void listMediaPage(int pageIndex, int pageSize = 18);
     void fetchMedia(
         const QString &url,
         std::function<void(bool ok, const QByteArray &data, const QString &mimeType, const QString &error)> callback,
@@ -76,6 +77,7 @@ signals:
     void stateChanged(const lumix::CameraState &state);
     void frameReady(const QByteArray &jpeg, const QImage &image);
     void mediaListReady(const QVector<lumix::MediaItem> &items);
+    void mediaPageReady(const QVector<lumix::MediaItem> &items, int pageIndex, int pageSize, int totalItems);
     void mediaListProgress(int loaded, int total);
     void rawResponseReady(const QString &requestUrl, const QString &responseBody);
     void statusMessage(const QString &message);
@@ -100,11 +102,16 @@ private:
     void ensureUdpBound();
     void closeUdp();
     void startUpnpBrowseAll(int maxItems);
-    void sendUpnpBrowsePage(
+    void startUpnpBrowseNewestPage(int pageIndex, int pageSize);
+    void sendUpnpBrowseRange(
         const QString &controlUrl,
         const QString &serviceType,
         int startIndex,
-        int maxItems,
+        int endExclusive,
+        bool isPaged,
+        int pageIndex,
+        int pageSize,
+        int knownTotal,
         bool allowServiceFallback,
         int retriesLeft);
     void querySingleSetting(const QString &type);

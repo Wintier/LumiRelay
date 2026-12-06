@@ -33,6 +33,7 @@ private slots:
     void onSocketDisconnected();
     void onFrameReady(const QByteArray &jpeg, const QImage &image);
     void onMediaListReady(const QVector<lumix::MediaItem> &items);
+    void onMediaPageReady(const QVector<lumix::MediaItem> &items, int pageIndex, int pageSize, int totalItems);
 
 private:
     struct HttpRequest {
@@ -57,7 +58,11 @@ private:
     QHash<QTcpSocket *, QByteArray> m_readBuffers;
     QVector<QPointer<QTcpSocket>> m_mjpegClients;
     QVector<QPointer<QTcpSocket>> m_pendingMediaRequests;
+    QVector<QPointer<QTcpSocket>> m_pendingMediaPageRequests;
     QVector<MediaItem> m_cachedMedia;
+    QHash<int, QVector<MediaItem>> m_cachedPages;
+    int m_cachedPageSize = 18;
+    int m_cachedTotalMedia = 0;
     QHash<QString, qint64> m_rawSizeCache;
     QHash<QString, QByteArray> m_thumbCache;
     QByteArray m_indexHtml;

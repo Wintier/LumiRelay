@@ -145,6 +145,7 @@ GalleryWidget::GalleryWidget(LumixClient *client, QWidget *parent)
         m_lastConnected = m_client->state().connected;
         m_lastMockMode = m_client->state().mockMode;
         connect(m_client, &LumixClient::mediaListReady, this, &GalleryWidget::onMediaListReady);
+        connect(m_client, &LumixClient::mediaPageReady, this, &GalleryWidget::onMediaPageReady);
         connect(m_client, &LumixClient::mediaListProgress, this, [this](int loaded, int total) {
             m_statusLabel->setText(tr("Loading SD card... %1 / %2 items").arg(loaded).arg(total));
         });
@@ -155,6 +156,9 @@ GalleryWidget::GalleryWidget(LumixClient *client, QWidget *parent)
             m_lastMockMode = st.mockMode;
             if (disconnectedNow || mockChanged) {
                 clearCaches();
+                m_pageCache.clear();
+                m_hasFullList = false;
+                m_totalCardItems = 0;
                 if (mockChanged) {
                     m_allItems.clear();
                     rebuildGrid();
@@ -209,18 +213,65 @@ void GalleryWidget::refreshGallery() {
     if (!m_client) {
         return;
     }
-    m_statusLabel->setText(tr("Switching to Playback mode & querying UPnP ContentDirectory..."));
-    m_client->listMedia(0, 2000);
+    m_pageCache.clear();
+    m_hasFullList = false;
+    m_currentPage = 0;
+    if (!m_showAll && m_filterCombo->currentIndex() == 0) {
+        m_statusLabel->setText(tr("Loading newest %1 items from SD card...").arg(kPageSize));
+        m_client->listMediaPage(0, kPageSize);
+    } else {
+        m_statusLabel->setText(tr("Switching to Playback mode & loading all items from SD card..."));
+        m_client->listMedia(0, 2000);
+    }
 }
 
 void GalleryWidget::onMediaListReady(const QVector<MediaItem> &items) {
     m_allItems = items;
+    m_hasFullList = true;
+    m_totalCardItems = items.size();
     m_currentPage = 0;
     rebuildGrid();
 }
 
+void GalleryWidget::onMediaPageReady(const QVector<MediaItem> &items, int pageIndex, int /*pageSize*/, int totalItems) {
+    m_totalCardItems = totalItems;
+    m_currentPage = pageIndex;
+    m_pageCache.insert(pageIndex, items);
+    if (m_showAll || m_filterCombo->currentIndex() != 0) {
+        // User switched to Show All or a filter while page was in flight
+        return;
+    }
+    const int startOffset = pageIndex * kPageSize;
+    populateGridSlice(items, startOffset, totalItems);
+}
+
+void GalleryWidget::requestPageOrRender(int pageIndex) {
+    m_currentPage = qMax(0, pageIndex);
+    if (m_hasFullList) {
+        rebuildGrid();
+        return;
+    }
+    if (m_pageCache.contains(m_currentPage)) {
+        populateGridSlice(m_pageCache.value(m_currentPage), m_currentPage * kPageSize, m_totalCardItems);
+        return;
+    }
+    if (m_client) {
+        m_statusLabel->setText(tr("Loading page %1 from SD card...").arg(m_currentPage + 1));
+        m_client->listMediaPage(m_currentPage, kPageSize);
+    }
+}
+
 void GalleryWidget::onFilterChanged() {
     m_currentPage = 0;
+    if (m_filterCombo->currentIndex() != 0 && !m_hasFullList && m_client && m_totalCardItems > 0) {
+        m_statusLabel->setText(tr("Loading all %1 items to apply filter...").arg(m_totalCardItems));
+        m_client->listMedia(0, 2000);
+        return;
+    }
+    if (!m_hasFullList) {
+        requestPageOrRender(0);
+        return;
+    }
     rebuildGrid();
 }
 
@@ -228,20 +279,19 @@ void GalleryWidget::onPrevPage() {
     if (m_showAll || m_currentPage <= 0) {
         return;
     }
-    --m_currentPage;
-    rebuildGrid();
+    requestPageOrRender(m_currentPage - 1);
 }
 
 void GalleryWidget::onNextPage() {
     if (m_showAll) {
         return;
     }
-    const int totalPages = qMax(1, (m_filteredItems.size() + kPageSize - 1) / kPageSize);
+    const int total = m_hasFullList ? m_filteredItems.size() : m_totalCardItems;
+    const int totalPages = qMax(1, (total + kPageSize - 1) / kPageSize);
     if (m_currentPage + 1 >= totalPages) {
         return;
     }
-    ++m_currentPage;
-    rebuildGrid();
+    requestPageOrRender(m_currentPage + 1);
 }
 
 void GalleryWidget::onShowAllToggled(bool showAll) {
@@ -249,10 +299,17 @@ void GalleryWidget::onShowAllToggled(bool showAll) {
         return;
     }
     m_showAll = showAll;
-    if (!m_showAll) {
+    if (m_showAll) {
+        if (!m_hasFullList && m_client) {
+            m_statusLabel->setText(tr("Loading all %1 items from SD card...").arg(m_totalCardItems));
+            m_client->listMedia(0, 2000);
+            return;
+        }
+        rebuildGrid();
+    } else {
         m_currentPage = 0;
+        requestPageOrRender(0);
     }
-    rebuildGrid();
 }
 
 bool GalleryWidget::matchesFilter(const MediaItem &item) const {
@@ -433,6 +490,50 @@ void GalleryWidget::updateDownloadFormatOptions() {
     m_downloadFormatCombo->blockSignals(false);
 }
 
+void GalleryWidget::populateGridSlice(const QVector<MediaItem> &items, int startOffsetInAll, int totalCount) {
+    ++m_thumbGen;
+    m_thumbQueue.clear();
+    m_grid->clear();
+    m_filteredItems = items;
+    const QIcon placeholderIcon = QIcon::fromTheme(QStringLiteral("image-x-generic"));
+
+    for (int i = 0; i < items.size(); ++i) {
+        const MediaItem &item = items[i];
+        auto *lwItem = new QListWidgetItem(placeholderIcon, item.title);
+        lwItem->setData(Qt::UserRole, i);
+        lwItem->setToolTip(item.title);
+        if (m_selectMode) {
+            lwItem->setFlags(lwItem->flags() | Qt::ItemIsUserCheckable);
+            lwItem->setCheckState(Qt::Unchecked);
+        }
+        m_grid->addItem(lwItem);
+
+        if (m_thumbCache.contains(item.id)) {
+            lwItem->setIcon(QIcon(m_thumbCache.value(item.id)));
+        } else if (m_client && !item.thumbnailUrl.isEmpty()) {
+            m_thumbQueue.append({i, item.id, item.thumbnailUrl});
+        }
+    }
+
+    updatePaginationUi();
+
+    if (totalCount == 0 || items.isEmpty()) {
+        m_statusLabel->setText(tr("Showing 0 of %1 items on camera SD card.").arg(totalCount));
+    } else if (!m_showAll && totalCount > kPageSize) {
+        m_statusLabel->setText(tr("Showing newest %1–%2 of %3 items on camera SD card.")
+                                   .arg(startOffsetInAll + 1)
+                                   .arg(startOffsetInAll + items.size())
+                                   .arg(totalCount));
+    } else {
+        m_statusLabel->setText(tr("Showing %1 of %2 items on camera SD card.")
+                                   .arg(items.size())
+                                   .arg(totalCount));
+    }
+    updateCheckedCountUi();
+    updateDownloadFormatOptions();
+    pumpThumbQueue();
+}
+
 void GalleryWidget::rebuildGrid() {
     ++m_thumbGen;
     m_thumbQueue.clear();
@@ -498,29 +599,29 @@ void GalleryWidget::updatePaginationUi() {
     if (!m_pageBar) {
         return;
     }
-    const int totalFiltered = m_filteredItems.size();
-    const bool needsPaging = totalFiltered > kPageSize;
+    const int totalCount = m_hasFullList ? m_filteredItems.size() : m_totalCardItems;
+    const bool needsPaging = totalCount > kPageSize;
     m_pageBar->setVisible(needsPaging);
     if (!needsPaging) {
         return;
     }
-    const int totalPages = qMax(1, (totalFiltered + kPageSize - 1) / kPageSize);
+    const int totalPages = qMax(1, (totalCount + kPageSize - 1) / kPageSize);
     m_prevPageBtn->setVisible(!m_showAll);
     m_nextPageBtn->setVisible(!m_showAll);
     m_prevPageBtn->setEnabled(!m_showAll && m_currentPage > 0);
     m_nextPageBtn->setEnabled(!m_showAll && (m_currentPage + 1) < totalPages);
 
     if (m_showAll) {
-        m_pageLabel->setText(tr("Showing all %1 items").arg(totalFiltered));
+        m_pageLabel->setText(tr("Showing all %1 items").arg(totalCount));
     } else {
         const int startNum = m_currentPage * kPageSize + 1;
-        const int endNum = qMin(totalFiltered, (m_currentPage + 1) * kPageSize);
+        const int endNum = qMin(totalCount, (m_currentPage + 1) * kPageSize);
         m_pageLabel->setText(tr("Page %1 / %2  (%3–%4 of %5)")
                                  .arg(m_currentPage + 1)
                                  .arg(totalPages)
                                  .arg(startNum)
                                  .arg(endNum)
-                                 .arg(totalFiltered));
+                                 .arg(totalCount));
     }
 }
 

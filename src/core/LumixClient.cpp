@@ -7,6 +7,7 @@
 #include <QNetworkRequest>
 #include <QUrl>
 #include <QUrlQuery>
+#include <algorithm>
 #include <memory>
 
 namespace lumix {
@@ -865,7 +866,9 @@ void LumixClient::sendRawCommand(const QMap<QString, QString> &params) {
 
 void LumixClient::listMedia(int start, int maxItems) {
     if (m_state.mockMode) {
-        emit mediaListReady(m_mock.listMedia(start, maxItems));
+        QVector<MediaItem> all = m_mock.listMedia(start, maxItems);
+        std::reverse(all.begin(), all.end());
+        emit mediaListReady(all);
         return;
     }
 
@@ -896,30 +899,160 @@ void LumixClient::listMedia(int start, int maxItems) {
     startUpnpBrowseAll(maxItems);
 }
 
+void LumixClient::listMediaPage(int pageIndex, int pageSize) {
+    pageIndex = qMax(0, pageIndex);
+    pageSize = qBound(1, pageSize, 200);
+
+    if (m_state.mockMode) {
+        QVector<MediaItem> all = m_mock.listMedia(0, 5000);
+        std::reverse(all.begin(), all.end());
+        const int total = all.size();
+        const int startIdx = pageIndex * pageSize;
+        const int endIdx = qMin(total, startIdx + pageSize);
+        QVector<MediaItem> slice;
+        for (int i = startIdx; i < endIdx; ++i) {
+            slice.append(all[i]);
+        }
+        emit mediaPageReady(slice, pageIndex, pageSize, total);
+        return;
+    }
+
+    if (m_state.streaming) {
+        stopLiveView();
+    }
+
+    if (m_state.mode != QLatin1String("play")) {
+        camCgiGet(
+            {{QStringLiteral("mode"), QStringLiteral("camcmd")}, {QStringLiteral("value"), QStringLiteral("playmode")}},
+            [this, pageIndex, pageSize](bool ok, const QString &, const QString &err) {
+                if (!ok) {
+                    emit errorOccurred(QStringLiteral("Failed to switch to playmode: %1").arg(err));
+                    emit mediaPageReady({}, pageIndex, pageSize, 0);
+                    return;
+                }
+                m_state.mode = QStringLiteral("play");
+                m_state.camMode = QStringLiteral("play");
+                emitState();
+                QTimer::singleShot(650, this, [this, pageIndex, pageSize]() {
+                    startUpnpBrowseNewestPage(pageIndex, pageSize);
+                });
+            });
+        return;
+    }
+
+    startUpnpBrowseNewestPage(pageIndex, pageSize);
+}
+
 void LumixClient::startUpnpBrowseAll(int maxItems) {
     ++m_browseGeneration;
     m_browseAccumulated.clear();
     const QString ctrlUrl = m_upnpControlUrl.isEmpty()
                                 ? QStringLiteral("http://%1:60606/Server0/CDS_control").arg(m_state.cameraIp)
                                 : m_upnpControlUrl;
-    sendUpnpBrowsePage(ctrlUrl, m_upnpServiceType, 0, maxItems, true, 2);
+    sendUpnpBrowseRange(ctrlUrl, m_upnpServiceType, 0, maxItems, false, 0, maxItems, 0, true, 2);
 }
 
-void LumixClient::sendUpnpBrowsePage(
+void LumixClient::startUpnpBrowseNewestPage(int pageIndex, int pageSize) {
+    ++m_browseGeneration;
+    m_browseAccumulated.clear();
+    const int gen = m_browseGeneration;
+    const QString ctrlUrl = m_upnpControlUrl.isEmpty()
+                                ? QStringLiteral("http://%1:60606/Server0/CDS_control").arg(m_state.cameraIp)
+                                : m_upnpControlUrl;
+
+    // 1. Lightweight 1-item probe to learn TotalMatches without scanning the whole SD card
+    auto sendProbe = std::make_shared<std::function<void(const QString &, bool, int)>>();
+    *sendProbe = [this, ctrlUrl, pageIndex, pageSize, gen, sendProbe](
+                     const QString &serviceType, bool allowFallback, int retriesLeft) {
+        QNetworkRequest req{QUrl(ctrlUrl)};
+        req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("text/xml; charset=\"utf-8\""));
+        req.setRawHeader("SOAPAction", QStringLiteral("\"%1#Browse\"").arg(serviceType).toUtf8());
+        req.setRawHeader("Connection", "close");
+
+        const QByteArray payload = LumixProtocol::buildBrowseSoapBody(serviceType, QStringLiteral("0"), 0, 1);
+        QNetworkReply *reply = m_nam.post(req, payload);
+        QTimer::singleShot(8000, reply, [reply]() {
+            if (reply->isRunning()) reply->abort();
+        });
+
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, ctrlUrl, serviceType, pageIndex, pageSize, allowFallback, retriesLeft, gen, sendProbe]() {
+                    const QByteArray raw = reply->readAll();
+                    const auto err = reply->error();
+                    const QString errStr = reply->errorString();
+                    reply->deleteLater();
+
+                    if (gen != m_browseGeneration) {
+                        return;
+                    }
+                    if (err != QNetworkReply::NoError) {
+                        if (allowFallback) {
+                            const QString alt = serviceType.endsWith(QLatin1String(":1"))
+                                                    ? QStringLiteral("urn:schemas-upnp-org:service:ContentDirectory:2")
+                                                    : QStringLiteral("urn:schemas-upnp-org:service:ContentDirectory:1");
+                            (*sendProbe)(alt, false, retriesLeft);
+                            return;
+                        }
+                        if (retriesLeft > 0) {
+                            QTimer::singleShot(700, this, [this, serviceType, retriesLeft, gen, sendProbe]() {
+                                if (gen == m_browseGeneration) {
+                                    (*sendProbe)(serviceType, true, retriesLeft - 1);
+                                }
+                            });
+                            return;
+                        }
+                        emit errorOccurred(QStringLiteral("UPnP Browse probe failed: %1").arg(errStr));
+                        emit mediaPageReady({}, pageIndex, pageSize, 0);
+                        return;
+                    }
+
+                    m_upnpControlUrl = ctrlUrl;
+                    m_upnpServiceType = serviceType;
+
+                    const UpnpBrowsePage probe = LumixProtocol::parseBrowseResponseSoap(QString::fromUtf8(raw));
+                    const int total = probe.totalMatches;
+                    if (total <= 0) {
+                        emit mediaPageReady({}, pageIndex, pageSize, 0);
+                        return;
+                    }
+
+                    // Panasonic UPnP Browse is oldest-first [0 .. total-1].
+                    // Map newest-first pageIndex to the exact oldest-first UPnP slice.
+                    const int endExclusive = qMax(0, total - pageIndex * pageSize);
+                    const int startIdx = qMax(0, endExclusive - pageSize);
+                    if (endExclusive <= startIdx) {
+                        emit mediaPageReady({}, pageIndex, pageSize, total);
+                        return;
+                    }
+
+                    sendUpnpBrowseRange(ctrlUrl, serviceType, startIdx, endExclusive,
+                                        true, pageIndex, pageSize, total, false, 2);
+                });
+    };
+
+    (*sendProbe)(m_upnpServiceType, true, 2);
+}
+
+void LumixClient::sendUpnpBrowseRange(
     const QString &controlUrl,
     const QString &serviceType,
     int startIndex,
-    int maxItems,
+    int endExclusive,
+    bool isPaged,
+    int pageIndex,
+    int pageSize,
+    int knownTotal,
     bool allowServiceFallback,
     int retriesLeft) {
     const int gen = m_browseGeneration;
-    // GH4 natively returns 15 items per UPnP Browse page
-    constexpr int kPageSize = 15;
-    const int reqCount = qMin(kPageSize, qMax(1, maxItems - startIndex));
+    // GH4 natively returns up to 15 items per UPnP Browse page
+    constexpr int kUpnpChunkSize = 15;
+    const int reqCount = qMin(kUpnpChunkSize, qMax(1, endExclusive - startIndex));
 
     QNetworkRequest req{QUrl(controlUrl)};
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("text/xml; charset=\"utf-8\""));
     req.setRawHeader("SOAPAction", QStringLiteral("\"%1#Browse\"").arg(serviceType).toUtf8());
+    req.setRawHeader("Connection", "close");
 
     const QByteArray payload = LumixProtocol::buildBrowseSoapBody(serviceType, QStringLiteral("0"), startIndex, reqCount);
     QNetworkReply *reply = m_nam.post(req, payload);
@@ -931,7 +1064,7 @@ void LumixClient::sendUpnpBrowsePage(
     });
 
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, controlUrl, serviceType, startIndex, maxItems, allowServiceFallback, retriesLeft, gen]() {
+            [this, reply, controlUrl, serviceType, startIndex, endExclusive, isPaged, pageIndex, pageSize, knownTotal, allowServiceFallback, retriesLeft, gen]() {
                 const QByteArray raw = reply->readAll();
                 const auto err = reply->error();
                 const QString errStr = reply->errorString();
@@ -946,19 +1079,27 @@ void LumixClient::sendUpnpBrowsePage(
                         const QString alt = serviceType.endsWith(QLatin1String(":1"))
                                                 ? QStringLiteral("urn:schemas-upnp-org:service:ContentDirectory:2")
                                                 : QStringLiteral("urn:schemas-upnp-org:service:ContentDirectory:1");
-                        sendUpnpBrowsePage(controlUrl, alt, startIndex, maxItems, false, retriesLeft);
+                        sendUpnpBrowseRange(controlUrl, alt, startIndex, endExclusive,
+                                            isPaged, pageIndex, pageSize, knownTotal, false, retriesLeft);
                         return;
                     }
                     if (retriesLeft > 0) {
-                        QTimer::singleShot(700, this, [this, controlUrl, serviceType, startIndex, maxItems, retriesLeft, gen]() {
+                        QTimer::singleShot(700, this, [this, controlUrl, serviceType, startIndex, endExclusive, isPaged, pageIndex, pageSize, knownTotal, retriesLeft, gen]() {
                             if (gen == m_browseGeneration) {
-                                sendUpnpBrowsePage(controlUrl, serviceType, startIndex, maxItems, true, retriesLeft - 1);
+                                sendUpnpBrowseRange(controlUrl, serviceType, startIndex, endExclusive,
+                                                    isPaged, pageIndex, pageSize, knownTotal, true, retriesLeft - 1);
                             }
                         });
                         return;
                     }
                     emit errorOccurred(QStringLiteral("UPnP Browse failed: %1").arg(errStr));
-                    emit mediaListReady(m_browseAccumulated);
+                    QVector<MediaItem> out = m_browseAccumulated;
+                    std::reverse(out.begin(), out.end());
+                    if (isPaged) {
+                        emit mediaPageReady(out, pageIndex, pageSize, knownTotal);
+                    } else {
+                        emit mediaListReady(out);
+                    }
                     return;
                 }
 
@@ -966,16 +1107,26 @@ void LumixClient::sendUpnpBrowsePage(
                 m_upnpServiceType = serviceType;
 
                 const UpnpBrowsePage page = LumixProtocol::parseBrowseResponseSoap(QString::fromUtf8(raw));
+                const int total = page.totalMatches > 0 ? page.totalMatches : knownTotal;
+                const int effectiveEnd = isPaged ? qMin(endExclusive, total) : qMin(endExclusive, total);
                 for (const auto &it : page.items) {
                     m_browseAccumulated.append(it);
                 }
-                emit mediaListProgress(m_browseAccumulated.size(), page.totalMatches);
+                emit mediaListProgress(m_browseAccumulated.size(), isPaged ? pageSize : total);
 
                 const int nextStart = startIndex + page.numberReturned;
-                if (page.numberReturned > 0 && nextStart < page.totalMatches && m_browseAccumulated.size() < maxItems) {
-                    sendUpnpBrowsePage(controlUrl, serviceType, nextStart, maxItems, false, 1);
+                if (page.numberReturned > 0 && nextStart < effectiveEnd) {
+                    sendUpnpBrowseRange(controlUrl, serviceType, nextStart, effectiveEnd,
+                                        isPaged, pageIndex, pageSize, total, false, 1);
                 } else {
-                    emit mediaListReady(m_browseAccumulated);
+                    // Reverse oldest-first UPnP items so index 0 is always the NEWEST photo/video
+                    QVector<MediaItem> newestFirst = m_browseAccumulated;
+                    std::reverse(newestFirst.begin(), newestFirst.end());
+                    if (isPaged) {
+                        emit mediaPageReady(newestFirst, pageIndex, pageSize, total);
+                    } else {
+                        emit mediaListReady(newestFirst);
+                    }
                 }
             });
 }

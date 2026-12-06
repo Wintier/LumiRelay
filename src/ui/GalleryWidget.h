@@ -27,6 +27,7 @@ public:
 public slots:
     void refreshGallery();
     void onMediaListReady(const QVector<lumix::MediaItem> &items);
+    void onMediaPageReady(const QVector<lumix::MediaItem> &items, int pageIndex, int pageSize, int totalItems);
 
 private slots:
     void onFilterChanged();
@@ -57,6 +58,8 @@ private:
     };
 
     void rebuildGrid();
+    void populateGridSlice(const QVector<MediaItem> &items, int startOffsetInAll, int totalCount);
+    void requestPageOrRender(int pageIndex);
     void updatePaginationUi();
     void pumpThumbQueue();
     void clearCaches();
@@ -110,6 +113,9 @@ private:
     static constexpr int kPageSize = 18;
     int m_currentPage = 0;
     bool m_showAll = false;
+    bool m_hasFullList = false;
+    int m_totalCardItems = 0;
+    QHash<int, QVector<MediaItem>> m_pageCache;
     QLabel *m_previewLabel = nullptr;
     QLabel *m_metaLabel = nullptr;
     QProgressBar *m_progress = nullptr;

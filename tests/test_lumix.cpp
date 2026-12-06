@@ -588,6 +588,38 @@ private slots:
         st.mode = QStringLiteral("play");
         QVERIFY(!st.isPowerZoomAllowed());
     }
+
+    void testNewestFirstPagedMedia() {
+        LumixClient client;
+        client.setMockMode(true);
+        client.connectToCamera();
+
+        QVector<MediaItem> page0, page1, allItems;
+        int total0 = -1, total1 = -1;
+        connect(&client, &LumixClient::mediaPageReady, this,
+                [&](const QVector<MediaItem> &items, int idx, int, int total) {
+                    if (idx == 0) { page0 = items; total0 = total; }
+                    if (idx == 1) { page1 = items; total1 = total; }
+                });
+        connect(&client, &LumixClient::mediaListReady, this,
+                [&](const QVector<MediaItem> &items) { allItems = items; });
+
+        client.listMedia(0, 100);
+        client.listMediaPage(0, 2);
+        client.listMediaPage(1, 2);
+
+        QVERIFY(allItems.size() >= 4);
+        QCOMPARE(total0, allItems.size());
+        QCOMPARE(total1, allItems.size());
+        QCOMPARE(page0.size(), 2);
+        QCOMPARE(page1.size(), 2);
+        // Newest-first order: page 0 matches first two items of allItems, and newest > oldest
+        QCOMPARE(page0[0].id, allItems[0].id);
+        QCOMPARE(page0[1].id, allItems[1].id);
+        QCOMPARE(page1[0].id, allItems[2].id);
+        QCOMPARE(page1[1].id, allItems[3].id);
+        QVERIFY(page0[0].title > page1[1].title);
+    }
 };
 
 QTEST_MAIN(LumixTests)

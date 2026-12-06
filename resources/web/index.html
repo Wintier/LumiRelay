@@ -657,6 +657,7 @@ async function refreshState() {
 
 let rawObserver = null;
 let galleryItems = [];
+let galleryTotal = 0;
 let galleryPage = 0;
 let galleryShowAll = false;
 const GALLERY_PAGE_SIZE = 18;
@@ -931,13 +932,12 @@ function renderGalleryPage() {
   const grid = document.getElementById('galleryGrid');
   rawCheckQueue = [];
   if (rawObserver) rawObserver.disconnect();
-  const total = galleryItems.length;
+  const total = Math.max(galleryTotal, galleryItems.length);
   const totalPages = Math.max(1, Math.ceil(total / GALLERY_PAGE_SIZE));
   galleryPage = Math.max(0, Math.min(galleryPage, totalPages - 1));
   const start = galleryShowAll ? 0 : galleryPage * GALLERY_PAGE_SIZE;
-  const end = galleryShowAll ? total : Math.min(total, start + GALLERY_PAGE_SIZE);
-  const slice = galleryItems.slice(start, end);
-  grid.innerHTML = slice.map(renderCardHtml).join('');
+  const end = galleryShowAll ? galleryItems.length : Math.min(total, start + galleryItems.length);
+  grid.innerHTML = galleryItems.map(renderCardHtml).join('');
   observeRawButtons(grid);
 
   const pager = document.getElementById('galleryPager');
@@ -965,25 +965,38 @@ function renderGalleryPage() {
 
 function changeGalleryPage(delta) {
   if (galleryShowAll) return;
-  galleryPage += delta;
-  renderGalleryPage();
+  galleryPage = Math.max(0, galleryPage + delta);
+  loadGallery(false);
   window.scrollTo({top: 0, behavior: 'smooth'});
 }
 
 function toggleGalleryShowAll() {
   galleryShowAll = !galleryShowAll;
   if (!galleryShowAll) galleryPage = 0;
-  renderGalleryPage();
+  loadGallery(false);
 }
 
 async function loadGallery(forceRefresh = false) {
-  document.getElementById('galleryCount').textContent = forceRefresh ? 'Refreshing SD card...' : 'Loading SD card...';
+  if (forceRefresh) galleryPage = 0;
+  document.getElementById('galleryCount').textContent = forceRefresh
+    ? 'Refreshing SD card...'
+    : (galleryShowAll ? 'Loading all items from SD card...' : `Loading page ${galleryPage + 1}...`);
   try {
-    const r = await fetch('/api/media' + (forceRefresh ? '?refresh=1' : ''));
+    const qs = new URLSearchParams();
+    if (forceRefresh) qs.set('refresh', '1');
+    if (galleryShowAll) {
+      qs.set('all', '1');
+    } else {
+      qs.set('page', String(galleryPage));
+      qs.set('page_size', String(GALLERY_PAGE_SIZE));
+    }
+    const r = await fetch('/api/media?' + qs.toString());
     const data = await r.json();
-    const items = data.items || [];
-    galleryItems = items;
-    galleryPage = 0;
+    galleryItems = data.items || [];
+    galleryTotal = Number(data.total ?? galleryItems.length);
+    if (!galleryShowAll && data.page !== undefined) {
+      galleryPage = Number(data.page);
+    }
     renderGalleryPage();
     updateBatchBar();
   } catch (e) {

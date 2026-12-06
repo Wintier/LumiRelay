@@ -22,6 +22,7 @@ QByteArray statusText(int code) {
     case 400: return "Bad Request";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
+    case 409: return "Conflict";
     case 500: return "Internal Server Error";
     case 502: return "Bad Gateway";
     default: return "OK";
@@ -54,9 +55,12 @@ WebBridgeServer::WebBridgeServer(LumixClient *client, QObject *parent)
         m_lastConnected = m_client->state().connected;
         connect(m_client, &LumixClient::frameReady, this, &WebBridgeServer::onFrameReady);
         connect(m_client, &LumixClient::mediaListReady, this, &WebBridgeServer::onMediaListReady);
+        connect(m_client, &LumixClient::mediaPageReady, this, &WebBridgeServer::onMediaPageReady);
         connect(m_client, &LumixClient::stateChanged, this, [this](const CameraState &st) {
             if (st.mockMode != m_lastMockMode || (!st.connected && m_lastConnected)) {
                 m_cachedMedia.clear();
+                m_cachedPages.clear();
+                m_cachedTotalMedia = 0;
                 m_thumbCache.clear();
                 m_rawSizeCache.clear();
             }
@@ -297,6 +301,8 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
 
     if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/capture")) {
         m_cachedMedia.clear();
+        m_cachedPages.clear();
+        m_cachedTotalMedia = 0;
         m_client->capturePhoto();
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
@@ -386,17 +392,72 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
 
     if (req.method == QLatin1String("GET") && req.path == QLatin1String("/api/media")) {
         const bool forceRefresh = req.query.value(QStringLiteral("refresh")) == QLatin1String("1");
-        if (!forceRefresh && !m_cachedMedia.isEmpty()) {
-            QJsonArray arr;
-            for (const auto &item : m_cachedMedia) {
-                arr.append(item.toJson());
+        const bool wantAll = req.query.value(QStringLiteral("all")) == QLatin1String("1");
+        if (forceRefresh) {
+            m_cachedMedia.clear();
+            m_cachedPages.clear();
+            m_cachedTotalMedia = 0;
+        }
+        if (wantAll) {
+            if (!m_cachedMedia.isEmpty()) {
+                QJsonArray arr;
+                for (const auto &item : m_cachedMedia) {
+                    arr.append(item.toJson());
+                }
+                sendJson(socket, 200, {
+                    {QStringLiteral("items"), arr},
+                    {QStringLiteral("total"), m_cachedMedia.size()},
+                    {QStringLiteral("all"), true},
+                    {QStringLiteral("cached"), true},
+                });
+                return;
             }
-            sendJson(socket, 200, {{QStringLiteral("items"), arr}, {QStringLiteral("cached"), true}});
+            m_pendingMediaRequests.append(socket);
+            if (m_pendingMediaRequests.size() == 1) {
+                m_client->listMedia(0, 5000);
+            }
             return;
         }
-        m_pendingMediaRequests.append(socket);
-        if (m_pendingMediaRequests.size() == 1) {
-            m_client->listMedia(0, 5000);
+
+        const int page = qMax(0, req.query.value(QStringLiteral("page"), QStringLiteral("0")).toInt());
+        const int pageSize = qBound(1, req.query.value(QStringLiteral("page_size"), QStringLiteral("18")).toInt(), 200);
+        if (!m_cachedMedia.isEmpty()) {
+            const int total = m_cachedMedia.size();
+            const int startIdx = page * pageSize;
+            const int endIdx = qMin(total, startIdx + pageSize);
+            QJsonArray arr;
+            for (int i = startIdx; i < endIdx; ++i) {
+                arr.append(m_cachedMedia[i].toJson());
+            }
+            sendJson(socket, 200, {
+                {QStringLiteral("items"), arr},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("page_size"), pageSize},
+                {QStringLiteral("total"), total},
+                {QStringLiteral("all"), false},
+                {QStringLiteral("cached"), true},
+            });
+            return;
+        }
+        if (m_cachedPageSize == pageSize && m_cachedPages.contains(page)) {
+            const auto &items = m_cachedPages.value(page);
+            QJsonArray arr;
+            for (const auto &item : items) {
+                arr.append(item.toJson());
+            }
+            sendJson(socket, 200, {
+                {QStringLiteral("items"), arr},
+                {QStringLiteral("page"), page},
+                {QStringLiteral("page_size"), pageSize},
+                {QStringLiteral("total"), m_cachedTotalMedia},
+                {QStringLiteral("all"), false},
+                {QStringLiteral("cached"), true},
+            });
+            return;
+        }
+        m_pendingMediaPageRequests.append(socket);
+        if (m_pendingMediaPageRequests.size() == 1) {
+            m_client->listMediaPage(page, pageSize);
         }
         return;
     }
@@ -537,6 +598,7 @@ void WebBridgeServer::onFrameReady(const QByteArray &jpeg, const QImage &) {
 
 void WebBridgeServer::onMediaListReady(const QVector<MediaItem> &items) {
     m_cachedMedia = items;
+    m_cachedTotalMedia = items.size();
     if (m_pendingMediaRequests.isEmpty()) {
         return;
     }
@@ -544,9 +606,43 @@ void WebBridgeServer::onMediaListReady(const QVector<MediaItem> &items) {
     for (const auto &item : items) {
         arr.append(item.toJson());
     }
-    const QJsonObject payload{{QStringLiteral("items"), arr}};
+    const QJsonObject payload{
+        {QStringLiteral("items"), arr},
+        {QStringLiteral("total"), items.size()},
+        {QStringLiteral("all"), true},
+    };
     const auto waiting = m_pendingMediaRequests;
     m_pendingMediaRequests.clear();
+    for (const auto &sock : waiting) {
+        if (sock && sock->state() == QAbstractSocket::ConnectedState) {
+            sendJson(sock, 200, payload);
+        }
+    }
+}
+
+void WebBridgeServer::onMediaPageReady(const QVector<MediaItem> &items, int pageIndex, int pageSize, int totalItems) {
+    if (m_cachedPageSize != pageSize) {
+        m_cachedPages.clear();
+        m_cachedPageSize = pageSize;
+    }
+    m_cachedTotalMedia = totalItems;
+    m_cachedPages.insert(pageIndex, items);
+    if (m_pendingMediaPageRequests.isEmpty()) {
+        return;
+    }
+    QJsonArray arr;
+    for (const auto &item : items) {
+        arr.append(item.toJson());
+    }
+    const QJsonObject payload{
+        {QStringLiteral("items"), arr},
+        {QStringLiteral("page"), pageIndex},
+        {QStringLiteral("page_size"), pageSize},
+        {QStringLiteral("total"), totalItems},
+        {QStringLiteral("all"), false},
+    };
+    const auto waiting = m_pendingMediaPageRequests;
+    m_pendingMediaPageRequests.clear();
     for (const auto &sock : waiting) {
         if (sock && sock->state() == QAbstractSocket::ConnectedState) {
             sendJson(sock, 200, payload);

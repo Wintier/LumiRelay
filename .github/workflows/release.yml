@@ -14,7 +14,10 @@ jobs:
     name: Windows (x86_64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 compatible)
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
 
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -28,7 +31,7 @@ jobs:
       - name: Configure & Build
         shell: pwsh
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$env:Qt5_DIR"
           cmake --build build
 
       - name: Run Unit Tests
@@ -55,7 +58,10 @@ jobs:
     name: macOS (Apple Silicon arm64)
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 compatible)
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
 
       - name: Install Qt 5 & Build Tools
         run: brew install qt@5 ninja cmake
@@ -87,7 +93,10 @@ jobs:
     name: Linux (x86_64 AppImage)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 compatible)
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
 
       - name: Install Qt 5 & KDE Breeze Dependencies
         run: |

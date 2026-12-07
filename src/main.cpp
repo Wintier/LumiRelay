@@ -31,6 +31,13 @@ void filteredMessageHandler(QtMsgType type, const QMessageLogContext &ctx, const
 int main(int argc, char *argv[]) {
     g_prevHandler = qInstallMessageHandler(filteredMessageHandler);
 
+    // Inside an AppImage, KDEPlasmaPlatformTheme's native KFileDialog looks for
+    // unbundled KIO worker plugins ("Unknown protocol 'file'"). Use Qt's built-in
+    // Breeze-styled file dialog instead; keep native dialogs on normal installs.
+    if (!qEnvironmentVariableIsEmpty("APPIMAGE")) {
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    }
+
     QApplication app(argc, argv);
     initAppResources();
     app.setApplicationName(QStringLiteral("lumirelay"));

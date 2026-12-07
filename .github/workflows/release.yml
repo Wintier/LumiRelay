@@ -56,7 +56,7 @@ jobs:
 
   macos:
     name: macOS (Apple Silicon arm64)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout repository (SHA-256 compatible)
         shell: bash

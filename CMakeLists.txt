@@ -11,6 +11,14 @@ set(CMAKE_AUTOUIC ON)
 
 find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Network Xml Test)
 
+function(lumirelay_set_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra)
+    endif()
+endfunction()
+
 add_library(lumix_core STATIC
     src/core/CameraTypes.h
     src/core/CameraDiscovery.h
@@ -38,9 +46,9 @@ target_link_libraries(lumix_core PUBLIC
     Qt5::Network
     Qt5::Xml
 )
-target_compile_options(lumix_core PRIVATE -Wall -Wextra)
+lumirelay_set_warnings(lumix_core)
 
-add_executable(lumirelay
+set(LUMIRELAY_SOURCES
     src/main.cpp
     src/ui/ViewfinderWidget.h
     src/ui/ViewfinderWidget.cpp
@@ -56,11 +64,33 @@ add_executable(lumirelay
     src/ui/MainWindow.cpp
 )
 
+if(WIN32)
+    list(APPEND LUMIRELAY_SOURCES resources/lumirelay.rc)
+elseif(APPLE)
+    set(MACOSX_BUNDLE_ICON_FILE lumirelay.icns)
+    set(APP_ICON_MACOSX "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/lumirelay.icns")
+    set_source_files_properties(${APP_ICON_MACOSX} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    list(APPEND LUMIRELAY_SOURCES ${APP_ICON_MACOSX})
+endif()
+
+add_executable(lumirelay WIN32 MACOSX_BUNDLE ${LUMIRELAY_SOURCES})
+
+if(APPLE)
+    set_target_properties(lumirelay PROPERTIES
+        OUTPUT_NAME "LumiRelay"
+        MACOSX_BUNDLE_BUNDLE_NAME "LumiRelay"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "org.lumirelay.LumiRelay"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_ICON_FILE "lumirelay.icns"
+    )
+endif()
+
 target_link_libraries(lumirelay PRIVATE
     lumix_core
     Qt5::Widgets
 )
-target_compile_options(lumirelay PRIVATE -Wall -Wextra)
+lumirelay_set_warnings(lumirelay)
 
 enable_testing()
 add_executable(test_lumix tests/test_lumix.cpp)
@@ -68,11 +98,13 @@ target_link_libraries(test_lumix PRIVATE
     lumix_core
     Qt5::Test
 )
-target_compile_options(test_lumix PRIVATE -Wall -Wextra)
+lumirelay_set_warnings(test_lumix)
 add_test(NAME test_lumix COMMAND test_lumix)
 
-install(TARGETS lumirelay RUNTIME DESTINATION bin)
-install(FILES resources/lumirelay.desktop DESTINATION share/applications)
-install(FILES resources/icons/lumirelay.svg DESTINATION share/icons/hicolor/scalable/apps)
-install(FILES resources/icons/lumirelay-64.png DESTINATION share/icons/hicolor/64x64/apps RENAME lumirelay.png)
-install(FILES resources/icons/lumirelay-256.png DESTINATION share/icons/hicolor/256x256/apps RENAME lumirelay.png)
+if(UNIX AND NOT APPLE)
+    install(TARGETS lumirelay RUNTIME DESTINATION bin)
+    install(FILES resources/lumirelay.desktop DESTINATION share/applications)
+    install(FILES resources/icons/lumirelay.svg DESTINATION share/icons/hicolor/scalable/apps)
+    install(FILES resources/icons/lumirelay-64.png DESTINATION share/icons/hicolor/64x64/apps RENAME lumirelay.png)
+    install(FILES resources/icons/lumirelay-256.png DESTINATION share/icons/hicolor/256x256/apps RENAME lumirelay.png)
+endif()

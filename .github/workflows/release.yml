@@ -1,0 +1,138 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Qt 5.15
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '5.15.2'
+          arch: 'win64_msvc2019_64'
+
+      - name: Configure & Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Run Unit Tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package Portable Windows Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/LumiRelay | Out-Null
+          Copy-Item build/lumirelay.exe dist/LumiRelay/LumiRelay.exe
+          Copy-Item LICENSE, README.md dist/LumiRelay/
+          windeployqt --release --no-translations --no-opengl-sw dist/LumiRelay/LumiRelay.exe
+          Compress-Archive -Path dist/LumiRelay -DestinationPath dist/LumiRelay-windows-x86_64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumiRelay-windows-x86_64
+          path: dist/LumiRelay-windows-x86_64.zip
+
+  macos:
+    name: macOS (Apple Silicon arm64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 5 & Build Tools
+        run: brew install qt@5 ninja cmake
+
+      - name: Configure & Build
+        run: |
+          QT5_PREFIX="$(brew --prefix qt@5)"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${QT5_PREFIX}"
+          cmake --build build
+
+      - name: Run Unit Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package macOS DMG
+        run: |
+          QT5_PREFIX="$(brew --prefix qt@5)"
+          mkdir -p dist
+          "${QT5_PREFIX}/bin/macdeployqt" build/LumiRelay.app -dmg
+          mv build/LumiRelay.dmg dist/LumiRelay-macos-arm64.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumiRelay-macos-arm64
+          path: dist/LumiRelay-macos-arm64.dmg
+
+  linux:
+    name: Linux (x86_64 AppImage)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 5 & KDE Breeze Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build g++ pkg-config curl \
+            qtbase5-dev libqt5svg5-dev \
+            breeze kde-style-breeze plasma-integration
+
+      - name: Configure, Build & Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          ctest --test-dir build --output-on-failure
+
+      - name: Package AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: ./scripts/build-appimage.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumiRelay-linux-x86_64
+          path: dist/LumiRelay-x86_64.AppImage
+
+  release:
+    name: Publish GitHub Release
+    needs: [windows, macos, linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create / Update Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/LumiRelay-windows-x86_64.zip
+            release-assets/LumiRelay-macos-arm64.dmg
+            release-assets/LumiRelay-x86_64.AppImage
+          generate_release_notes: true

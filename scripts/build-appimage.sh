@@ -85,19 +85,32 @@ cd "${DIST_DIR}"
 
 # Pass 2: Bundle KDE Breeze style, KDE Plasma platform theme (reads user's Breeze Dark/Light
 # color scheme & icons), GTK3 fallback theme, and SVG icon engine, deploy their deps, and package!
+# Note: Plasma 6 distros (e.g. Debian 13) name Qt5 compat plugins breeze5.so / KDEPlasmaPlatformTheme5.so,
+# while Plasma 5 distros (e.g. Ubuntu 24.04) name them breeze.so / KDEPlasmaPlatformTheme.so.
 QT_PLUGINS_DIR="$("${QMAKE_BIN}" -query QT_INSTALL_PLUGINS)"
 DEPLOY_DEPS_ARGS=()
+FOUND_BREEZE=0
+FOUND_KDE_THEME=0
 for rel in \
     "styles/breeze5.so" \
+    "styles/breeze.so" \
     "platformthemes/KDEPlasmaPlatformTheme5.so" \
+    "platformthemes/KDEPlasmaPlatformTheme.so" \
     "platformthemes/libqgtk3.so" \
     "iconengines/libqsvgicon.so"; do
     if [[ -f "${QT_PLUGINS_DIR}/${rel}" ]]; then
+        echo "Bundling Qt5 plugin: ${rel}"
         mkdir -p "${APPDIR}/usr/plugins/$(dirname "${rel}")"
         cp -L "${QT_PLUGINS_DIR}/${rel}" "${APPDIR}/usr/plugins/${rel}"
         DEPLOY_DEPS_ARGS+=(--deploy-deps-only "${APPDIR}/usr/plugins/${rel}")
+        [[ "${rel}" == styles/breeze* ]] && FOUND_BREEZE=1
+        [[ "${rel}" == platformthemes/KDEPlasmaPlatformTheme* ]] && FOUND_KDE_THEME=1
     fi
 done
+if [[ "${FOUND_BREEZE}" -eq 0 || "${FOUND_KDE_THEME}" -eq 0 ]]; then
+    echo "Error: Missing KDE Breeze style (found=${FOUND_BREEZE}) or KDEPlasmaPlatformTheme (found=${FOUND_KDE_THEME}) in ${QT_PLUGINS_DIR}" >&2
+    exit 1
+fi
 
 "${LINUXDEPLOY}" \
     --appdir "${APPDIR}" \

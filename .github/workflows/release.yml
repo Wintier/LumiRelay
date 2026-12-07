@@ -104,6 +104,7 @@ jobs:
           sudo apt-get install -y \
             cmake ninja-build g++ pkg-config curl \
             qtbase5-dev libqt5svg5-dev \
+            qt5-gtk-platformtheme \
             breeze kde-style-breeze plasma-integration
 
       - name: Configure, Build & Test

@@ -80,10 +80,16 @@
   .ctrl {
     background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
   }
+  .ctrl.is-disabled {
+    opacity: 0.55; border-style: dashed;
+  }
   .ctrl label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; }
   .ctrl select {
     width: 100%; background: var(--surface-alt); color: var(--text);
     border: 1px solid var(--border); border-radius: 6px; padding: 7px; font-size: 14px;
+  }
+  .ctrl select:disabled {
+    background: var(--bg); color: var(--muted); cursor: not-allowed;
   }
   .lens-row {
     display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px;
@@ -545,7 +551,7 @@ function buildControls(state) {
   const grid = document.getElementById('controlsGrid');
   if (!grid.dataset.built) {
     grid.innerHTML = SETTINGS_UI.map(([key, label]) => `
-      <div class="ctrl">
+      <div class="ctrl" id="ctrl_${key}">
         <label for="sel_${key}">${label}</label>
         <select id="sel_${key}" onchange="post('/api/setting',{type:'${key}',value:this.value})"></select>
       </div>
@@ -556,18 +562,36 @@ function buildControls(state) {
   const vals = state.settings || {};
   const disabled = new Set(state.disabled_settings || []);
   for (const [key] of SETTINGS_UI) {
+    const ctrl = document.getElementById('ctrl_' + key);
     const sel = document.getElementById('sel_' + key);
     if (!sel) continue;
-    sel.disabled = disabled.has(key);
+    const isDisabled = disabled.has(key);
+    if (ctrl) ctrl.classList.toggle('is-disabled', isDisabled);
+    sel.disabled = isDisabled;
+    sel.title = isDisabled ? "Unavailable in the camera's current shooting mode" : '';
     const list = opts[key] || [];
     const cur = vals[key] || '';
     const sig = list.join('|');
     if (sel.dataset.sig !== sig) {
-      sel.innerHTML = list.map(v => `<option value="${v}">${formatVal(key, v)}</option>`).join('');
+      sel.innerHTML = list.map(v => `<option value="${esc(v)}">${esc(formatVal(key, v))}</option>`).join('');
       sel.dataset.sig = sig;
     }
-    if (cur && [...sel.options].some(o => o.value === cur)) {
+    if (cur) {
+      if (![...sel.options].some(o => o.value === cur)) {
+        const opt = document.createElement('option');
+        opt.value = cur;
+        opt.textContent = formatVal(key, cur);
+        sel.appendChild(opt);
+      }
       sel.value = cur;
+    } else if (isDisabled) {
+      if (![...sel.options].some(o => o.value === '')) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = '-- (Auto)';
+        sel.insertBefore(opt, sel.firstChild);
+      }
+      sel.value = '';
     }
   }
 }

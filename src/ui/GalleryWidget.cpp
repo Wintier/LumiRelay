@@ -25,7 +25,7 @@ GalleryWidget::GalleryWidget(LumixClient *client, QWidget *parent)
     m_filterCombo = new QComboBox(this);
     m_filterCombo->addItems({tr("All Media"), tr("Photos (JPG)"), tr("RAW (RW2)"), tr("Videos (MP4/MOV)")});
 
-    const QString defaultDir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + QStringLiteral("/GH4");
+    const QString defaultDir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + QStringLiteral("/LumiRelay");
     m_destDirEdit = new QLineEdit(defaultDir, this);
     m_destDirEdit->setPlaceholderText(tr("Download folder..."));
     auto *browseBtn = new QPushButton(QIcon::fromTheme(QStringLiteral("folder-open")), tr("Folder..."), this);

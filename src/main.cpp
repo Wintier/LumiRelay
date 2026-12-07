@@ -35,7 +35,7 @@ int main(int argc, char *argv[]) {
     initAppResources();
     app.setApplicationName(QStringLiteral("lumirelay"));
     app.setApplicationDisplayName(QStringLiteral("LumiRelay"));
-    app.setApplicationVersion(QStringLiteral("0.1.0"));
+    app.setApplicationVersion(QStringLiteral("0.1.1"));
     app.setOrganizationName(QStringLiteral("LumiRelay"));
     QGuiApplication::setDesktopFileName(QStringLiteral("lumirelay"));
 

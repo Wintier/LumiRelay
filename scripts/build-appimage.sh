@@ -9,10 +9,25 @@ DIST_DIR="${ROOT_DIR}/dist"
 
 LINUXDEPLOY="${TOOLS_DIR}/linuxdeploy-x86_64.AppImage"
 LINUXDEPLOY_QT="${TOOLS_DIR}/linuxdeploy-plugin-qt-x86_64.AppImage"
+RUNTIME_BIN="${TOOLS_DIR}/runtime-x86_64"
 
-if [[ ! -x "${LINUXDEPLOY}" || ! -x "${LINUXDEPLOY_QT}" ]]; then
-    echo "Error: linuxdeploy tools not found in ${TOOLS_DIR}" >&2
-    exit 1
+mkdir -p "${TOOLS_DIR}"
+if [[ ! -x "${LINUXDEPLOY}" ]]; then
+    echo "Downloading linuxdeploy..."
+    curl -fsSL -o "${LINUXDEPLOY}" \
+        "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
+    chmod +x "${LINUXDEPLOY}"
+fi
+if [[ ! -x "${LINUXDEPLOY_QT}" ]]; then
+    echo "Downloading linuxdeploy-plugin-qt..."
+    curl -fsSL -o "${LINUXDEPLOY_QT}" \
+        "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage"
+    chmod +x "${LINUXDEPLOY_QT}"
+fi
+if [[ ! -f "${RUNTIME_BIN}" ]]; then
+    echo "Downloading AppImage type2 runtime..."
+    curl -fsSL -o "${RUNTIME_BIN}" \
+        "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
 fi
 
 # Locate Qt5 qmake

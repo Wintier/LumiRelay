@@ -13,7 +13,11 @@ find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Network Xml Test)
 
 function(lumirelay_set_warnings target)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /utf-8)
+        target_compile_options(${target} PRIVATE
+            /W4
+            /utf-8
+            "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/core/MsvcQt5Compat.h"
+        )
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra)
     endif()

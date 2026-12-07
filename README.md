@@ -47,3 +47,7 @@ ctest --test-dir build --output-on-failure
 # Custom camera IP or UDP port:
 ./build/lumirelay --camera-ip 192.168.54.1 --udp-port 49152
 ```
+
+## License
+
+LumiRelay is licensed under the **GNU General Public License v3.0 (GPLv3)**. See [LICENSE](LICENSE) for the full text.

@@ -543,15 +543,19 @@ private slots:
         QVERIFY(st.isPowerZoomAllowed());
         QVERIFY(st.isTouchAfAllowed());
 
-        // Real camera connected in rec mode before curmenu loads: fail-safe false!
+        // Real camera connected in rec mode before curmenu loads: fail-safe false
+        // EVEN when menuOptions is pre-populated with defaultGh4Options()!
         st.mockMode = false;
         st.connected = true;
         st.mode = QStringLiteral("rec");
+        st.menuOptions = LumixProtocol::defaultGh4Options();
+        st.menuLoaded = false;
         QVERIFY(!st.isManualFocusAllowed());
         QVERIFY(!st.isPowerZoomAllowed());
         QVERIFY(!st.isTouchAfAllowed());
 
-        // AF modes: manual focus strictly blocked, touch AF allowed
+        // Once curmenu loads in AF modes: manual focus blocked, touch AF allowed
+        st.menuLoaded = true;
         for (const QString &fm : {QStringLiteral("afs"), QStringLiteral("aff"), QStringLiteral("afc")}) {
             st.settings.insert(QStringLiteral("focusmode"), fm);
             QVERIFY(!st.isManualFocusAllowed());
@@ -619,6 +623,77 @@ private slots:
         QCOMPARE(page1[0].id, allItems[2].id);
         QCOMPARE(page1[1].id, allItems[3].id);
         QVERIFY(page0[0].title > page1[1].title);
+
+        // Capture a new mock photo and verify it becomes index 0 (newest-first!)
+        const QString prevNewestId = page0[0].id;
+        client.capturePhoto();
+        QVector<MediaItem> afterCapture;
+        connect(&client, &LumixClient::mediaPageReady, this,
+                [&](const QVector<MediaItem> &items, int idx, int, int) {
+                    if (idx == 0) afterCapture = items;
+                });
+        client.listMediaPage(0, 2);
+        QCOMPARE(afterCapture.size(), 2);
+        QCOMPARE(afterCapture[0].id, QStringLiteral("mock-%1").arg(allItems.size() + 1));
+        QCOMPARE(afterCapture[1].id, prevNewestId);
+    }
+
+    void testWebSecurityAndMediaUrlGuards() {
+        LumixClient client;
+        client.setCameraIp(QStringLiteral("192.168.54.1"));
+        QVERIFY(client.isAllowedMediaUrl(QUrl(QStringLiteral("http://192.168.54.1:50001/DO1000001.JPG"))));
+        QVERIFY(!client.isAllowedMediaUrl(QUrl(QStringLiteral("http://127.0.0.1:8080/api/state"))));
+        QVERIFY(!client.isAllowedMediaUrl(QUrl(QStringLiteral("http://localhost:8080/api/state"))));
+        QVERIFY(!client.isAllowedMediaUrl(QUrl(QStringLiteral("file:///etc/passwd"))));
+        QVERIFY(!client.isAllowedMediaUrl(QUrl(QStringLiteral("https://192.168.54.1/foo"))));
+        QVERIFY(!client.isAllowedMediaUrl(QUrl(QStringLiteral("http://10.0.0.1/foo"))));
+
+        client.setMockMode(true);
+        client.connectToCamera();
+        WebBridgeServer server(&client);
+        QVERIFY(server.start(0, QHostAddress::LocalHost));
+        const quint16 port = server.port();
+
+        auto rawPost = [&](const QByteArray &reqBytes) -> QByteArray {
+            QTcpSocket sock;
+            QEventLoop loop;
+            QByteArray resp;
+            connect(&sock, &QTcpSocket::readyRead, &loop, [&]() { resp.append(sock.readAll()); });
+            connect(&sock, &QTcpSocket::disconnected, &loop, &QEventLoop::quit);
+            QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+            sock.connectToHost(QHostAddress::LocalHost, port);
+            connect(&sock, &QTcpSocket::connected, &loop, [&]() {
+                sock.write(reqBytes);
+                sock.flush();
+            });
+            loop.exec();
+            return resp;
+        };
+
+        // 1. Cross-origin POST rejected with 403
+        const QByteArray xOrigin = rawPost(
+            "POST /api/capture HTTP/1.1\r\n"
+            "Host: 127.0.0.1:" + QByteArray::number(port) + "\r\n"
+            "Origin: https://evil.example\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 2\r\n\r\n{}");
+        QVERIFY2(xOrigin.startsWith("HTTP/1.1 403 "), xOrigin.constData());
+
+        // 2. Simple-form text/plain POST rejected with 415
+        const QByteArray textPlain = rawPost(
+            "POST /api/setting HTTP/1.1\r\n"
+            "Host: 127.0.0.1:" + QByteArray::number(port) + "\r\n"
+            "Content-Type: text/plain\r\n"
+            "Content-Length: 28\r\n\r\n{\"type\":\"iso\",\"value\":\"400\"}");
+        QVERIFY2(textPlain.startsWith("HTTP/1.1 415 "), textPlain.constData());
+
+        // 3. Malformed JSON rejected with 400
+        const QByteArray badJson = rawPost(
+            "POST /api/setting HTTP/1.1\r\n"
+            "Host: 127.0.0.1:" + QByteArray::number(port) + "\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 7\r\n\r\n{broken");
+        QVERIFY2(badJson.startsWith("HTTP/1.1 400 "), badJson.constData());
     }
 };
 

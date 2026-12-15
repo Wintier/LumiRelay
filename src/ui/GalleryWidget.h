@@ -127,6 +127,7 @@ private:
     int m_downloadSkipped = 0;
     bool m_skipExisting = false;
     bool m_downloading = false;
+    bool m_pendingDownloadAllNew = false;
 
     QVector<ThumbTask> m_thumbQueue;
     int m_thumbInFlight = 0;

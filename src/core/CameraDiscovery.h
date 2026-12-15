@@ -3,6 +3,7 @@
 #include <QMap>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -52,16 +53,22 @@ private:
     void recordCamera(const QString &ip, const QString &name, const QString &source);
     void maybeStartRoutedSubnetScan();
     void pumpSubnetScan();
+    void maybeFinish();
     void finishNow();
 
     QNetworkAccessManager m_nam;
     QVector<QUdpSocket *> m_ssdpSockets;
+    QVector<QPointer<QNetworkReply>> m_activeReplies;
     QTimer m_phase1Timer;
+    QTimer m_deadlineTimer;
+    quint64 m_generation = 0;
     bool m_running = false;
+    bool m_phase1Done = false;
     bool m_subnetScanStarted = false;
 
     QStringList m_recentIps;
     QSet<QString> m_probedIps;
+    QSet<QString> m_probedLocations;
     QMap<QString, DiscoveredCamera> m_foundByIp;
 
     // Bounded TCP:60606 routed subnet sweep

@@ -131,7 +131,7 @@ QString MockCameraEngine::capturePhoto(CameraState &state) {
     item.thumbnailUrl = QStringLiteral("mock://thumb/%1").arg(title);
     item.size = bytes.size();
     item.resolution = QStringLiteral("1280x720");
-    m_media.prepend({item, bytes});
+    m_media.append({item, bytes});
 
     const int rem = qMax(0, state.remainCapacity.toInt() - 1);
     state.remainCapacity = QString::number(rem);

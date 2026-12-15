@@ -38,39 +38,48 @@ LumixClient::LumixClient(QObject *parent)
 }
 
 LumixClient::~LumixClient() {
-    disconnectFromCamera();
+    m_destroying = true;
+    disconnectFromCamera(false);
+}
+
+void LumixClient::resetSessionState() {
+    const QString keepIp = m_state.cameraIp;
+    const bool keepMock = m_state.mockMode;
+    m_state = CameraState{};
+    m_state.cameraIp = keepIp;
+    m_state.mockMode = keepMock;
+    m_state.menuOptions = LumixProtocol::defaultGh4Options();
+    m_menuSchema = {};
+    m_wireCmdTypes.clear();
+    m_lastMinApertureApex = -1;
+    m_lastMaxApertureApex = -1;
+    m_lastMinShutterApex = 0;
+    m_lastMaxShutterApex = 0;
+    m_keepAliveCount = 0;
+    m_consecutiveCgiErrors = 0;
 }
 
 void LumixClient::setMockMode(bool enabled) {
     if (m_state.mockMode == enabled) {
         return;
     }
-    disconnectFromCamera();
+    disconnectFromCamera(false);
     m_state.mockMode = enabled;
     if (enabled) {
         m_mock.initializeState(m_state);
+        m_state.menuLoaded = true;
     } else {
-        m_state.mode = QStringLiteral("unknown");
-        m_state.camMode.clear();
-        m_state.recModeName.clear();
-        m_state.battery.clear();
-        m_state.remainCapacity.clear();
-        m_state.settings.clear();
-        m_state.disabledSettings.clear();
-        m_state.menuOptions = LumixProtocol::defaultGh4Options();
-        m_menuSchema = {};
-        m_wireCmdTypes.clear();
-        m_lastMinApertureApex = -1;
-        m_lastMaxApertureApex = -1;
-        m_lastMinShutterApex = 0;
-        m_lastMaxShutterApex = 0;
+        resetSessionState();
     }
     emitState();
 }
 
 void LumixClient::setCameraIp(const QString &ip) {
     const QString trimmed = ip.trimmed();
-    if (!trimmed.isEmpty()) {
+    if (!trimmed.isEmpty() && trimmed != m_state.cameraIp) {
+        if (m_state.connected || m_state.streaming) {
+            disconnectFromCamera(false);
+        }
         m_state.cameraIp = trimmed;
         m_upnpControlUrl.clear();
         emitState();
@@ -82,17 +91,24 @@ void LumixClient::connectToCamera(const QString &cameraIp) {
         setCameraIp(cameraIp);
     }
 
+    if (m_state.connected || m_state.streaming) {
+        disconnectFromCamera(false);
+    }
+    ++m_sessionGen;
+    const quint64 gen = m_sessionGen;
+
     if (m_state.mockMode) {
         m_mock.initializeState(m_state);
         m_state.connected = true;
+        m_state.menuLoaded = true;
         m_state.lastError.clear();
-        emit statusMessage(QStringLiteral("Connected to GH4 Simulator"));
+        emit statusMessage(QStringLiteral("Connected to Lumix Simulator"));
         emitState();
         startLiveView();
         return;
     }
 
-    emit statusMessage(QStringLiteral("Connecting to GH4 at %1...").arg(m_state.cameraIp));
+    emit statusMessage(QStringLiteral("Connecting to Lumix camera at %1...").arg(m_state.cameraIp));
     camCgiGet(
         {
             {QStringLiteral("mode"), QStringLiteral("accctrl")},
@@ -100,7 +116,10 @@ void LumixClient::connectToCamera(const QString &cameraIp) {
             {QStringLiteral("value"), QStringLiteral("0")},
             {QStringLiteral("value2"), m_clientName},
         },
-        [this](bool ok, const QString &body, const QString &err) {
+        [this, gen](bool ok, const QString &body, const QString &err) {
+            if (gen != m_sessionGen) {
+                return;
+            }
             const QString res = LumixProtocol::parseCamCgiResult(body);
             // Older Lumix bodies (including GH4) return err_non_support for accctrl/req_acc;
             // newer bodies return "ok,MODEL,..." or "<result>ok</result>", or reject with err_reject/err_busy.
@@ -110,14 +129,16 @@ void LumixClient::connectToCamera(const QString &cameraIp) {
             if (!ok || rejected) {
                 m_state.connected = false;
                 m_state.lastError = !ok ? err : res;
-                emit errorOccurred(QStringLiteral("GH4 handshake failed: %1").arg(m_state.lastError));
+                emit errorOccurred(QStringLiteral("Camera handshake failed: %1").arg(m_state.lastError));
                 emitState();
                 return;
             }
             m_state.connected = true;
+            m_state.menuLoaded = false;
             m_state.lastError.clear();
             m_state.mode = QStringLiteral("unknown");
             m_consecutiveCgiErrors = 0;
+            m_keepAliveCount = 0;
             m_keepAliveTimer.start();
             emit statusMessage(QStringLiteral("Connected to Lumix camera (%1)").arg(m_state.cameraIp));
             emitState();
@@ -125,8 +146,8 @@ void LumixClient::connectToCamera(const QString &cameraIp) {
             // Sequence cleanly: recmode -> startstream first, then state & menu metadata
             // so we never hit GH4's embedded thttpd while it's still switching sensor modes.
             startLiveView();
-            QTimer::singleShot(900, this, [this]() {
-                if (m_state.connected && !m_state.mockMode) {
+            QTimer::singleShot(900, this, [this, gen]() {
+                if (gen == m_sessionGen && m_state.connected && !m_state.mockMode) {
                     refreshState();
                     refreshMenu();
                 }
@@ -136,6 +157,7 @@ void LumixClient::connectToCamera(const QString &cameraIp) {
 }
 
 void LumixClient::disconnectFromCamera(bool waitForStopStream) {
+    ++m_sessionGen;
     m_keepAliveTimer.stop();
     m_cgiPaceTimer.stop();
     m_focusSeekTimer.stop();
@@ -143,12 +165,17 @@ void LumixClient::disconnectFromCamera(bool waitForStopStream) {
     m_focusSeekActive = false;
     ++m_focusSeekGen;
     ++m_browseGeneration;
-    m_cgiQueue.clear();
+    m_cgiHighQueue.clear();
+    m_cgiNormalQueue.clear();
+    if (m_activeCgiReply && m_activeCgiReply->isRunning()) {
+        m_activeCgiReply->abort();
+    }
+    m_cgiInFlight = false;
     const bool wasStreamingReal = m_state.streaming && !m_state.mockMode && !m_state.cameraIp.isEmpty();
     if (m_state.streaming) {
         stopLiveView();
     }
-    if (waitForStopStream && wasStreamingReal) {
+    if (waitForStopStream && wasStreamingReal && !m_destroying) {
         // Wait briefly for stopstream HTTP request to finish cleanly so the GH4 stops
         // sending UDP packets instead of getting an ICMP Port Unreachable flood on exit.
         QEventLoop waitLoop;
@@ -163,15 +190,7 @@ void LumixClient::disconnectFromCamera(bool waitForStopStream) {
         guard.start(900);
         waitLoop.exec();
     }
-    m_state.connected = false;
-    m_state.streaming = false;
-    m_state.mode = QStringLiteral("unknown");
-    m_state.camMode.clear();
-    m_state.focusPosKnown = false;
-    m_lastMinApertureApex = -1;
-    m_lastMaxApertureApex = -1;
-    m_lastMinShutterApex = 0;
-    m_lastMaxShutterApex = 0;
+    resetSessionState();
     emitState();
 }
 
@@ -301,6 +320,7 @@ void LumixClient::queryCurMenu() {
                 }
             }
             m_state.disabledSettings = parsed.disabledKeys;
+            m_state.menuLoaded = true;
             if (!parsed.detectedRecMode.isEmpty()) {
                 m_state.recModeName = parsed.detectedRecMode;
             }
@@ -439,9 +459,13 @@ void LumixClient::startLiveView(const QString &quality) {
     }
 
     if (m_state.mode != QLatin1String("rec")) {
+        const quint64 gen = m_sessionGen;
         camCgiGet(
             {{QStringLiteral("mode"), QStringLiteral("camcmd")}, {QStringLiteral("value"), QStringLiteral("recmode")}},
-            [this](bool ok, const QString &, const QString &err) {
+            [this, gen](bool ok, const QString &, const QString &err) {
+                if (gen != m_sessionGen || !m_state.connected) {
+                    return;
+                }
                 if (!ok) {
                     emit errorOccurred(QStringLiteral("Failed to switch to recmode: %1").arg(err));
                     return;
@@ -449,7 +473,11 @@ void LumixClient::startLiveView(const QString &quality) {
                 m_state.mode = QStringLiteral("rec");
                 m_state.camMode = QStringLiteral("rec");
                 emitState();
-                QTimer::singleShot(300, this, &LumixClient::startStreamNow);
+                QTimer::singleShot(300, this, [this, gen]() {
+                    if (gen == m_sessionGen && m_state.connected && !m_state.mockMode) {
+                        startStreamNow();
+                    }
+                });
             },
             true);
         return;
@@ -459,11 +487,20 @@ void LumixClient::startLiveView(const QString &quality) {
 }
 
 void LumixClient::startStreamNow() {
-    ensureUdpBound();
+    if (!m_state.connected || m_state.mockMode) {
+        return;
+    }
+    if (!ensureUdpBound()) {
+        return;
+    }
+    const quint64 gen = m_sessionGen;
     camCgiGet(
         {{QStringLiteral("mode"), QStringLiteral("startstream")},
          {QStringLiteral("value"), QString::number(m_udpPort)}},
-        [this](bool ok, const QString &body, const QString &err) {
+        [this, gen](bool ok, const QString &body, const QString &err) {
+            if (gen != m_sessionGen || !m_state.connected) {
+                return;
+            }
             const QString res = LumixProtocol::parseCamCgiResult(body);
             if (!ok || (!res.isEmpty() && res != QLatin1String("ok"))) {
                 m_state.streaming = false;
@@ -551,6 +588,7 @@ void LumixClient::setVideoRecording(bool start) {
         [this, start](bool ok, const QString &, const QString &err) {
             if (!ok) {
                 emit errorOccurred(QStringLiteral("Video command failed: %1").arg(err));
+                emitState();
                 return;
             }
             m_state.recording = start;
@@ -878,9 +916,13 @@ void LumixClient::listMedia(int start, int maxItems) {
 
     // Properly wait for playmode switch + UPnP server settle before issuing Browse
     if (m_state.mode != QLatin1String("play")) {
+        const quint64 gen = m_sessionGen;
         camCgiGet(
             {{QStringLiteral("mode"), QStringLiteral("camcmd")}, {QStringLiteral("value"), QStringLiteral("playmode")}},
-            [this, maxItems](bool ok, const QString &, const QString &err) {
+            [this, maxItems, gen](bool ok, const QString &, const QString &err) {
+                if (gen != m_sessionGen || !m_state.connected) {
+                    return;
+                }
                 if (!ok) {
                     emit errorOccurred(QStringLiteral("Failed to switch to playmode: %1").arg(err));
                     emit mediaListReady({});
@@ -889,10 +931,13 @@ void LumixClient::listMedia(int start, int maxItems) {
                 m_state.mode = QStringLiteral("play");
                 m_state.camMode = QStringLiteral("play");
                 emitState();
-                QTimer::singleShot(650, this, [this, maxItems]() {
-                    startUpnpBrowseAll(maxItems);
+                QTimer::singleShot(650, this, [this, maxItems, gen]() {
+                    if (gen == m_sessionGen && m_state.connected && !m_state.mockMode) {
+                        startUpnpBrowseAll(maxItems);
+                    }
                 });
-            });
+            },
+            true);
         return;
     }
 
@@ -922,9 +967,13 @@ void LumixClient::listMediaPage(int pageIndex, int pageSize) {
     }
 
     if (m_state.mode != QLatin1String("play")) {
+        const quint64 gen = m_sessionGen;
         camCgiGet(
             {{QStringLiteral("mode"), QStringLiteral("camcmd")}, {QStringLiteral("value"), QStringLiteral("playmode")}},
-            [this, pageIndex, pageSize](bool ok, const QString &, const QString &err) {
+            [this, pageIndex, pageSize, gen](bool ok, const QString &, const QString &err) {
+                if (gen != m_sessionGen || !m_state.connected) {
+                    return;
+                }
                 if (!ok) {
                     emit errorOccurred(QStringLiteral("Failed to switch to playmode: %1").arg(err));
                     emit mediaPageReady({}, pageIndex, pageSize, 0);
@@ -933,10 +982,13 @@ void LumixClient::listMediaPage(int pageIndex, int pageSize) {
                 m_state.mode = QStringLiteral("play");
                 m_state.camMode = QStringLiteral("play");
                 emitState();
-                QTimer::singleShot(650, this, [this, pageIndex, pageSize]() {
-                    startUpnpBrowseNewestPage(pageIndex, pageSize);
+                QTimer::singleShot(650, this, [this, pageIndex, pageSize, gen]() {
+                    if (gen == m_sessionGen && m_state.connected && !m_state.mockMode) {
+                        startUpnpBrowseNewestPage(pageIndex, pageSize);
+                    }
                 });
-            });
+            },
+            true);
         return;
     }
 
@@ -1131,6 +1183,34 @@ void LumixClient::sendUpnpBrowseRange(
             });
 }
 
+bool LumixClient::isAllowedMediaUrl(const QUrl &parsed) const {
+    if (!parsed.isValid()) {
+        return false;
+    }
+    if (parsed.scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) != 0) {
+        return false;
+    }
+    if (m_state.cameraIp.isEmpty() || parsed.host().compare(m_state.cameraIp, Qt::CaseInsensitive) != 0) {
+        return false;
+    }
+    return true;
+}
+
+QNetworkReply *LumixClient::openMediaStream(const QString &url, QString *errorOut) {
+    const QUrl parsed(url);
+    if (!isAllowedMediaUrl(parsed)) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("Refusing non-camera media URL: %1").arg(parsed.host());
+        }
+        return nullptr;
+    }
+    QNetworkRequest req(parsed);
+    req.setRawHeader("Connection", "close");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    req.setTransferTimeout(30000);
+    return m_nam.get(req);
+}
+
 void LumixClient::fetchMedia(
     const QString &url,
     std::function<void(bool, const QByteArray &, const QString &, const QString &)> callback,
@@ -1147,15 +1227,12 @@ void LumixClient::fetchMedia(
         return;
     }
 
-    const QUrl parsed(url);
-    if (parsed.host() != m_state.cameraIp &&
-        parsed.host() != QLatin1String("127.0.0.1") &&
-        parsed.host() != QLatin1String("localhost")) {
-        callback(false, {}, {}, QStringLiteral("Refusing non-camera media host: %1").arg(parsed.host()));
+    QString errMsg;
+    QNetworkReply *reply = openMediaStream(url, &errMsg);
+    if (!reply) {
+        callback(false, {}, {}, errMsg);
         return;
     }
-
-    QNetworkReply *reply = m_nam.get(QNetworkRequest(parsed));
     if (progressCallback) {
         connect(reply, &QNetworkReply::downloadProgress, this,
                 [reply, progressCallback](qint64 received, qint64 total) {
@@ -1184,31 +1261,42 @@ void LumixClient::camCgiGet(
     const QMap<QString, QString> &params,
     std::function<void(bool, const QString &, const QString &)> callback,
     bool highPriority) {
-    // Coalesce duplicate/rapid focus or setting commands already waiting in the queue
+    // Coalesce duplicate/rapid focus commands already waiting in the queue
     // so press-and-hold or rapid clicking can never pile up unbounded CGI bursts.
     const QString mode = params.value(QStringLiteral("mode"));
     const QString type = params.value(QStringLiteral("type"));
     if (mode == QLatin1String("camctrl") && type == QLatin1String("focus")) {
-        for (int i = m_cgiQueue.size() - 1; i >= 0; --i) {
-            if (m_cgiQueue[i].params.value(QStringLiteral("mode")) == QLatin1String("camctrl") &&
-                m_cgiQueue[i].params.value(QStringLiteral("type")) == QLatin1String("focus")) {
-                m_cgiQueue.removeAt(i);
+        auto dropQueuedFocus = [](QQueue<PendingCgi> &q) {
+            for (int i = q.size() - 1; i >= 0; --i) {
+                if (q[i].params.value(QStringLiteral("mode")) == QLatin1String("camctrl") &&
+                    q[i].params.value(QStringLiteral("type")) == QLatin1String("focus")) {
+                    q.removeAt(i);
+                }
             }
-        }
+        };
+        dropQueuedFocus(m_cgiHighQueue);
+        dropQueuedFocus(m_cgiNormalQueue);
     }
 
-    PendingCgi item{params, std::move(callback)};
+    PendingCgi item{params, std::move(callback), m_sessionGen};
     if (highPriority) {
-        // Bound high-priority queue too so rapid clicks can never flood cam.cgi
-        if (m_cgiQueue.size() > 16) {
-            m_cgiQueue.removeLast();
-        }
-        m_cgiQueue.prepend(std::move(item));
-    } else {
-        if (m_cgiQueue.size() > 12) {
+        // Strict FIFO within high-priority commands so pairs like touchAf+capture,
+        // stepZoom+zoomstop, and stopstream+playmode NEVER execute out of order.
+        if (m_cgiHighQueue.size() >= 24) {
+            if (item.callback) {
+                item.callback(false, {}, QStringLiteral("Camera command queue full"));
+            }
             return;
         }
-        m_cgiQueue.enqueue(std::move(item));
+        m_cgiHighQueue.enqueue(std::move(item));
+    } else {
+        if (m_cgiNormalQueue.size() >= 16) {
+            if (item.callback) {
+                item.callback(false, {}, QStringLiteral("Camera background queue busy"));
+            }
+            return;
+        }
+        m_cgiNormalQueue.enqueue(std::move(item));
     }
     if (!m_cgiInFlight && !m_cgiPaceTimer.isActive()) {
         dispatchNextCgi();
@@ -1216,11 +1304,13 @@ void LumixClient::camCgiGet(
 }
 
 void LumixClient::dispatchNextCgi() {
-    if (m_cgiInFlight || m_cgiQueue.isEmpty()) {
+    if (m_cgiInFlight || !hasQueuedCgi()) {
         return;
     }
     m_cgiInFlight = true;
-    const PendingCgi next = m_cgiQueue.dequeue();
+    const PendingCgi next = !m_cgiHighQueue.isEmpty()
+                                ? m_cgiHighQueue.dequeue()
+                                : m_cgiNormalQueue.dequeue();
 
     QUrl url(QStringLiteral("http://%1/cam.cgi").arg(m_state.cameraIp));
     QUrlQuery query;
@@ -1232,8 +1322,9 @@ void LumixClient::dispatchNextCgi() {
     QNetworkRequest req(url);
     // Avoid holding persistent HTTP/1.1 Keep-Alive sockets open against GH4's tiny embedded thttpd
     req.setRawHeader("Connection", "close");
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
     QNetworkReply *reply = m_nam.get(req);
+    m_activeCgiReply = reply;
 
     // 6s timeout guard
     QTimer::singleShot(6000, reply, [reply]() {
@@ -1242,12 +1333,17 @@ void LumixClient::dispatchNextCgi() {
         }
     });
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, url, callback = next.callback]() {
+    const quint64 reqGen = next.sessionGen;
+    const bool isStopStream = (next.params.value(QStringLiteral("mode")) == QLatin1String("stopstream"));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, url, callback = next.callback, reqGen, isStopStream]() {
         const auto err = reply->error();
         const QString errStr = reply->errorString();
         const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QString body = QString::fromUtf8(reply->readAll());
         reply->deleteLater();
+        if (m_activeCgiReply == reply) {
+            m_activeCgiReply.clear();
+        }
 
         m_cgiInFlight = false;
         const bool ok = (err == QNetworkReply::NoError && httpStatus != 503);
@@ -1256,11 +1352,14 @@ void LumixClient::dispatchNextCgi() {
         } else {
             ++m_consecutiveCgiErrors;
         }
-        emit rawResponseReady(url.toString(), ok ? body : QStringLiteral("ERROR: %1\n%2").arg(errStr, body));
-        if (callback) {
-            callback(ok, body, errStr);
+        if (!m_destroying) {
+            emit rawResponseReady(url.toString(), ok ? body : QStringLiteral("ERROR: %1\n%2").arg(errStr, body));
+            // Drop stale callbacks from previous sessions (except stopstream on shutdown)
+            if (callback && (reqGen == m_sessionGen || isStopStream)) {
+                callback(ok, body, errStr);
+            }
         }
-        if (!m_cgiQueue.isEmpty()) {
+        if (hasQueuedCgi()) {
             // Always pace cam.cgi requests (120 ms normal; 1000 ms backoff on 503/timeout)
             // so the GH4's embedded thttpd worker never gets overloaded or wedged.
             const int delayMs = ok ? 120 : 1000;
@@ -1269,13 +1368,20 @@ void LumixClient::dispatchNextCgi() {
     });
 }
 
-void LumixClient::ensureUdpBound() {
+bool LumixClient::ensureUdpBound() {
     if (m_udpSocket) {
-        return;
+        return true;
     }
     m_udpSocket = new QUdpSocket(this);
-    m_udpSocket->bind(QHostAddress::AnyIPv4, m_udpPort, QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint);
+    if (!m_udpSocket->bind(QHostAddress::AnyIPv4, m_udpPort, QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
+        const QString err = m_udpSocket->errorString();
+        m_udpSocket->deleteLater();
+        m_udpSocket = nullptr;
+        emit errorOccurred(QStringLiteral("Failed to bind UDP port %1: %2").arg(m_udpPort).arg(err));
+        return false;
+    }
     connect(m_udpSocket, &QUdpSocket::readyRead, this, &LumixClient::onUdpReadyRead);
+    return true;
 }
 
 void LumixClient::closeUdp() {
@@ -1375,9 +1481,7 @@ void LumixClient::fetchMediaHead(
     }
 
     const QUrl parsed(url);
-    if (parsed.host() != m_state.cameraIp &&
-        parsed.host() != QLatin1String("127.0.0.1") &&
-        parsed.host() != QLatin1String("localhost")) {
+    if (!isAllowedMediaUrl(parsed)) {
         callback(false, 0, {}, true);
         return;
     }
@@ -1386,16 +1490,23 @@ void LumixClient::fetchMediaHead(
     // X-FILE_SIZE, Content-Range: bytes 0-15/<total>, and X-REC_DATE_TIME.
     QNetworkRequest req(parsed);
     req.setRawHeader("Range", "bytes=0-15");
+    req.setRawHeader("Connection", "close");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
     QNetworkReply *reply = m_nam.get(req);
 
+    const quint64 gen = m_sessionGen;
     auto completed = std::make_shared<bool>(false);
-    auto finishOnce = [this, completed, callback, url, retriesLeft](bool ok, qint64 len, const QString &recDate, bool notFound) {
+    auto finishOnce = [this, completed, callback, url, retriesLeft, gen](bool ok, qint64 len, const QString &recDate, bool notFound) {
         if (*completed) return;
         *completed = true;
         if (!ok && !notFound && retriesLeft > 0) {
             // Transient 503/timeout on port 50001: retry once after a brief pause
-            QTimer::singleShot(450, this, [this, url, callback, retriesLeft]() {
-                fetchMediaHead(url, callback, retriesLeft - 1);
+            QTimer::singleShot(450, this, [this, url, callback, retriesLeft, gen]() {
+                if (gen == m_sessionGen && m_state.connected) {
+                    fetchMediaHead(url, callback, retriesLeft - 1);
+                } else {
+                    callback(false, 0, {}, false);
+                }
             });
             return;
         }
@@ -1458,23 +1569,27 @@ void LumixClient::onKeepAliveTick() {
         return;
     }
     // Never pile background polls on top of active commands, focus seeks, or error backoff
-    if (m_focusSeekActive || m_cgiInFlight || m_cgiPaceTimer.isActive() || !m_cgiQueue.isEmpty()) {
+    if (m_focusSeekActive || m_cgiInFlight || m_cgiPaceTimer.isActive() || hasQueuedCgi()) {
         return;
     }
+    ++m_keepAliveCount;
     if (m_consecutiveCgiErrors >= 3) {
         // Circuit breaker: back off keep-alive to every 3rd tick (~15s) until camera recovers
-        if ((++m_keepAliveCount % 3) != 0) {
+        if ((m_keepAliveCount % 3) != 0) {
             return;
         }
     }
     refreshState();
     // Refresh curmenu every 3rd tick (~15s) instead of every tick to keep cam.cgi light
-    if ((++m_keepAliveCount % 3) == 0 && m_consecutiveCgiErrors == 0) {
+    if ((m_keepAliveCount % 3) == 0 && m_consecutiveCgiErrors == 0) {
         pollLiveTelemetry();
     }
 }
 
 void LumixClient::emitState() {
+    if (m_destroying) {
+        return;
+    }
     m_state.lastUpdatedMs = QDateTime::currentMSecsSinceEpoch();
     emit stateChanged(m_state);
 }

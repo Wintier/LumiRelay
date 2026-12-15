@@ -21,6 +21,7 @@ public:
     void stop();
     bool isRunning() const;
     quint16 port() const;
+    QString lastError() const { return m_server.errorString(); }
     QStringList localUrls() const;
 
 signals:
@@ -40,7 +41,13 @@ private:
         QString method;
         QString path;
         QMap<QString, QString> query;
+        QMap<QByteArray, QByteArray> headers;
         QByteArray body;
+    };
+    struct PendingPageWaiter {
+        QPointer<QTcpSocket> socket;
+        int page = 0;
+        int pageSize = 18;
     };
 
     void handleHttpRequest(QTcpSocket *socket, const HttpRequest &req);
@@ -58,7 +65,7 @@ private:
     QHash<QTcpSocket *, QByteArray> m_readBuffers;
     QVector<QPointer<QTcpSocket>> m_mjpegClients;
     QVector<QPointer<QTcpSocket>> m_pendingMediaRequests;
-    QVector<QPointer<QTcpSocket>> m_pendingMediaPageRequests;
+    QVector<PendingPageWaiter> m_pendingMediaPageRequests;
     QVector<MediaItem> m_cachedMedia;
     QHash<int, QVector<MediaItem>> m_cachedPages;
     int m_cachedPageSize = 18;

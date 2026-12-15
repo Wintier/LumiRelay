@@ -34,7 +34,7 @@ LumiRelay works with Panasonic Lumix cameras that use the **Panasonic Image App 
 ## Getting Started
 
 ### 1. Connect Your Camera
-On your Lumix camera, open **Wi-Fi → Wi-Fi Function → New Connection → Remote Shooting & View**:
+On your Lumix camera, open **Settings → Setup → Wi-Fi → Wi-Fi Function → New Connection → Remote Shooting & View**:
 - **Direct Wi-Fi:** Connect your Linux PC to the camera's Wi-Fi hotspot (default IP `192.168.54.1`).
 - **Home / Studio Wi-Fi:** Choose **Via Network** on the camera so both the camera and your PC are on the same network.
 

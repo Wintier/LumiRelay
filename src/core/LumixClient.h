@@ -8,6 +8,7 @@
 #include <QImage>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QPointer>
 #include <QQueue>
 #include <QTimer>
 #include <QUdpSocket>
@@ -68,6 +69,8 @@ public:
         const QString &url,
         std::function<void(bool ok, const QByteArray &data, const QString &mimeType, const QString &error)> callback,
         std::function<void(qint64 bytesReceived, qint64 bytesTotal)> progressCallback = nullptr);
+    QNetworkReply *openMediaStream(const QString &url, QString *errorOut = nullptr);
+    bool isAllowedMediaUrl(const QUrl &parsed) const;
     void fetchMediaHead(
         const QString &url,
         std::function<void(bool ok, qint64 contentLength, const QString &recDateTime, bool notFound)> callback,
@@ -92,6 +95,7 @@ private:
     struct PendingCgi {
         QMap<QString, QString> params;
         std::function<void(bool ok, const QString &body, const QString &error)> callback;
+        quint64 sessionGen = 0;
     };
 
     void camCgiGet(
@@ -99,7 +103,9 @@ private:
         std::function<void(bool ok, const QString &body, const QString &error)> callback = nullptr,
         bool highPriority = false);
     void dispatchNextCgi();
-    void ensureUdpBound();
+    bool hasQueuedCgi() const { return !m_cgiHighQueue.isEmpty() || !m_cgiNormalQueue.isEmpty(); }
+    void resetSessionState();
+    bool ensureUdpBound();
     void closeUdp();
     void startUpnpBrowseAll(int maxItems);
     void startUpnpBrowseNewestPage(int pageIndex, int pageSize);
@@ -141,8 +147,12 @@ private:
     QByteArray m_latestJpeg;
     QByteArray m_latestUdpHeader;
     QImage m_latestImage;
-    QQueue<PendingCgi> m_cgiQueue;
+    QQueue<PendingCgi> m_cgiHighQueue;
+    QQueue<PendingCgi> m_cgiNormalQueue;
+    QPointer<QNetworkReply> m_activeCgiReply;
     bool m_cgiInFlight = false;
+    bool m_destroying = false;
+    quint64 m_sessionGen = 0;
     QTimer m_cgiPaceTimer;
     int m_consecutiveCgiErrors = 0;
     int m_lastMinApertureApex = -1;

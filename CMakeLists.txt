@@ -9,7 +9,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Network Xml Test)
+find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Network Xml Test)
 
 function(lumirelay_set_warnings target)
     if(MSVC)
@@ -94,6 +94,7 @@ target_link_libraries(lumirelay PRIVATE
     lumix_core
     Qt5::Widgets
 )
+target_compile_definitions(lumirelay PRIVATE LUMIRELAY_VERSION="${PROJECT_VERSION}")
 lumirelay_set_warnings(lumirelay)
 
 enable_testing()

@@ -16,9 +16,16 @@ CameraDiscovery::CameraDiscovery(QObject *parent)
     m_phase1Timer.setSingleShot(true);
     connect(&m_phase1Timer, &QTimer::timeout, this, [this]() {
         if (!m_running) return;
+        m_phase1Done = true;
         if (m_foundByIp.isEmpty() && !m_subnetScanStarted) {
             maybeStartRoutedSubnetScan();
-        } else if (m_httpProbesInFlight <= 0 && m_scanInFlight <= 0 && m_scanQueue.isEmpty()) {
+        } else {
+            maybeFinish();
+        }
+    });
+    m_deadlineTimer.setSingleShot(true);
+    connect(&m_deadlineTimer, &QTimer::timeout, this, [this]() {
+        if (m_running) {
             finishNow();
         }
     });
@@ -103,12 +110,21 @@ bool CameraDiscovery::parseUpnpDddForLumix(const QString &xml, QString &friendly
 }
 
 void CameraDiscovery::cancel() {
+    ++m_generation;
     m_phase1Timer.stop();
+    m_deadlineTimer.stop();
     m_running = false;
+    m_phase1Done = false;
     m_subnetScanStarted = false;
     m_scanQueue.clear();
     m_scanInFlight = 0;
     m_httpProbesInFlight = 0;
+    for (const auto &reply : m_activeReplies) {
+        if (reply && reply->isRunning()) {
+            reply->abort();
+        }
+    }
+    m_activeReplies.clear();
     for (QUdpSocket *sock : m_ssdpSockets) {
         sock->close();
         sock->deleteLater();
@@ -119,9 +135,11 @@ void CameraDiscovery::cancel() {
 void CameraDiscovery::startDiscovery(const QStringList &recentIps) {
     cancel();
     m_running = true;
+    m_phase1Done = false;
     m_subnetScanStarted = false;
     m_recentIps = recentIps;
     m_probedIps.clear();
+    m_probedLocations.clear();
     m_foundByIp.clear();
 
     emit statusChanged(tr("Searching for Lumix cameras (Wi-Fi AP, UPnP SSDP, recent IPs)..."));
@@ -158,6 +176,8 @@ void CameraDiscovery::startDiscovery(const QStringList &recentIps) {
 
     // Wait ~1.8s for AP + SSDP + recent-IP responses; if nothing found, sweep routed /24 if applicable
     m_phase1Timer.start(1800);
+    // Hard overall deadline so Discover can never hang indefinitely
+    m_deadlineTimer.start(7500);
 }
 
 void CameraDiscovery::sendSsdpSearches() {
@@ -222,24 +242,32 @@ void CameraDiscovery::probeCandidateIp(const QString &ip, const QString &source)
 }
 
 void CameraDiscovery::probeLocationUrl(const QString &url, const QString &fallbackIp, const QString &source) {
-    if (!m_running || url.isEmpty()) {
+    if (!m_running || url.isEmpty() || m_probedLocations.contains(url)) {
         return;
     }
-    QNetworkRequest req{QUrl(url)};
+    const QUrl parsed(url);
+    if (!parsed.isValid() || parsed.scheme().compare(QLatin1String("http"), Qt::CaseInsensitive) != 0) {
+        return;
+    }
+    m_probedLocations.insert(url);
+    const quint64 gen = m_generation;
+    QNetworkRequest req{parsed};
     req.setRawHeader("Connection", "close");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
     req.setTransferTimeout(1400);
     ++m_httpProbesInFlight;
     QNetworkReply *reply = m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, fallbackIp, source]() {
+    m_activeReplies.append(reply);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, fallbackIp, source, gen]() {
         const bool ok = (reply->error() == QNetworkReply::NoError);
         const QString body = QString::fromUtf8(reply->readAll());
         const QString host = reply->url().host().isEmpty() ? fallbackIp : reply->url().host();
         reply->deleteLater();
-        m_httpProbesInFlight = qMax(0, m_httpProbesInFlight - 1);
-
-        if (!m_running) {
+        if (gen != m_generation || !m_running) {
             return;
         }
+        m_httpProbesInFlight = qMax(0, m_httpProbesInFlight - 1);
+
         QString friendlyName;
         if (ok && parseUpnpDddForLumix(body, friendlyName)) {
             recordCamera(host, friendlyName, source);
@@ -248,28 +276,26 @@ void CameraDiscovery::probeLocationUrl(const QString &url, const QString &fallba
             // Fallback: verify cam.cgi?mode=getstate directly in case UPnP DDD is on a different path
             QNetworkRequest cgiReq(QUrl(QStringLiteral("http://%1/cam.cgi?mode=getstate").arg(host)));
             cgiReq.setRawHeader("Connection", "close");
+            cgiReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
             cgiReq.setTransferTimeout(1200);
             ++m_httpProbesInFlight;
             QNetworkReply *cgiReply = m_nam.get(cgiReq);
-            connect(cgiReply, &QNetworkReply::finished, this, [this, cgiReply, host, source]() {
+            m_activeReplies.append(cgiReply);
+            connect(cgiReply, &QNetworkReply::finished, this, [this, cgiReply, host, source, gen]() {
                 const bool cgiOk = (cgiReply->error() == QNetworkReply::NoError);
                 const QString cgiBody = QString::fromUtf8(cgiReply->readAll());
                 cgiReply->deleteLater();
+                if (gen != m_generation || !m_running) return;
                 m_httpProbesInFlight = qMax(0, m_httpProbesInFlight - 1);
-                if (!m_running) return;
                 if (cgiOk && LumixProtocol::parseCamCgiResult(cgiBody) == QLatin1String("ok")) {
                     recordCamera(host, QStringLiteral("Lumix Camera"), source);
                 }
-                if (m_subnetScanStarted && m_scanQueue.isEmpty() && m_scanInFlight <= 0 && m_httpProbesInFlight <= 0) {
-                    finishNow();
-                }
+                maybeFinish();
             });
             return;
         }
 
-        if (m_subnetScanStarted && m_scanQueue.isEmpty() && m_scanInFlight <= 0 && m_httpProbesInFlight <= 0) {
-            finishNow();
-        }
+        maybeFinish();
     });
 }
 
@@ -358,8 +384,8 @@ void CameraDiscovery::pumpSubnetScan() {
                 if (m_running) {
                     if (!m_scanQueue.isEmpty()) {
                         pumpSubnetScan();
-                    } else if (m_scanInFlight <= 0 && m_httpProbesInFlight <= 0) {
-                        finishNow();
+                    } else {
+                        maybeFinish();
                     }
                 }
             }
@@ -373,7 +399,12 @@ void CameraDiscovery::pumpSubnetScan() {
         timer->start(300);
         sock->connectToHost(ip, 60606);
     }
-    if (m_running && m_scanQueue.isEmpty() && m_scanInFlight <= 0 && m_httpProbesInFlight <= 0) {
+    maybeFinish();
+}
+
+void CameraDiscovery::maybeFinish() {
+    if (!m_running) return;
+    if (m_phase1Done && m_scanQueue.isEmpty() && m_scanInFlight <= 0 && m_httpProbesInFlight <= 0) {
         finishNow();
     }
 }

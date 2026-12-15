@@ -7,11 +7,14 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QNetworkReply>
 #include <QPixmap>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QVBoxLayout>
+#include <memory>
 
 namespace lumix {
 
@@ -213,8 +216,10 @@ void GalleryWidget::refreshGallery() {
     if (!m_client) {
         return;
     }
+    clearCaches();
     m_pageCache.clear();
     m_hasFullList = false;
+    m_pendingDownloadAllNew = false;
     m_currentPage = 0;
     if (!m_showAll && m_filterCombo->currentIndex() == 0) {
         m_statusLabel->setText(tr("Loading newest %1 items from SD card...").arg(kPageSize));
@@ -231,6 +236,12 @@ void GalleryWidget::onMediaListReady(const QVector<MediaItem> &items) {
     m_totalCardItems = items.size();
     m_currentPage = 0;
     rebuildGrid();
+    if (m_pendingDownloadAllNew) {
+        m_pendingDownloadAllNew = false;
+        if (!m_filteredItems.isEmpty()) {
+            startDownloadQueue(m_filteredItems, true);
+        }
+    }
 }
 
 void GalleryWidget::onMediaPageReady(const QVector<MediaItem> &items, int pageIndex, int /*pageSize*/, int totalItems) {
@@ -726,10 +737,10 @@ void GalleryWidget::updateMetadataLabel(
         }
     }
     if (!knownRes.isEmpty()) {
-        lines << tr("Resolution: %1").arg(knownRes);
+        lines << tr("Resolution: %1").arg(knownRes.toHtmlEscaped());
     }
     if (!knownDate.isEmpty()) {
-        lines << tr("Date: %1").arg(knownDate);
+        lines << tr("Date: %1").arg(knownDate.toHtmlEscaped());
     }
     m_metaLabel->setText(lines.join(QStringLiteral("<br>")));
 }
@@ -865,6 +876,12 @@ void GalleryWidget::downloadSelected() {
 }
 
 void GalleryWidget::downloadAllNew() {
+    if (!m_hasFullList && m_client && m_totalCardItems > m_filteredItems.size()) {
+        m_pendingDownloadAllNew = true;
+        m_statusLabel->setText(tr("Loading full SD card list (%1 items) before downloading all new...").arg(m_totalCardItems));
+        m_client->listMedia(0, 2000);
+        return;
+    }
     if (m_filteredItems.isEmpty()) {
         m_statusLabel->setText(tr("No items loaded. Click Refresh SD Card first."));
         return;
@@ -943,7 +960,14 @@ void GalleryWidget::processNextDownload() {
     }
 
     const DownloadTask task = m_downloadQueue.takeFirst();
-    const QString destPath = QDir(m_destDirEdit->text()).filePath(task.filename);
+    const QString safeFilename = QFileInfo(task.filename).fileName();
+    if (safeFilename.isEmpty() || safeFilename == QLatin1String(".") || safeFilename == QLatin1String("..")) {
+        ++m_downloadDone;
+        ++m_downloadSkipped;
+        processNextDownload();
+        return;
+    }
+    const QString destPath = QDir(m_destDirEdit->text()).filePath(safeFilename);
     if (m_skipExisting && QFileInfo::exists(destPath)) {
         ++m_downloadDone;
         ++m_downloadSkipped;
@@ -954,62 +978,139 @@ void GalleryWidget::processNextDownload() {
     }
 
     m_statusLabel->setText(tr("Downloading %1 (%2/%3)...")
-                               .arg(task.filename)
+                               .arg(safeFilename)
                                .arg(m_downloadDone + 1)
                                .arg(m_downloadTotal));
 
+    // Stream real-camera downloads directly into QSaveFile so multi-GB videos/RAWs use constant RAM
+    // and failed writes never corrupt or delete an existing destination file.
+    if (!m_client->isMockMode()) {
+        QString streamErr;
+        QNetworkReply *reply = m_client->openMediaStream(task.url, &streamErr);
+        if (!reply) {
+            ++m_downloadSkipped;
+            ++m_downloadDone;
+            m_statusLabel->setText(tr("Skipped %1 (%2)").arg(safeFilename, streamErr));
+            processNextDownload();
+            return;
+        }
+        auto saveFile = std::make_shared<QSaveFile>(destPath);
+        if (!saveFile->open(QIODevice::WriteOnly)) {
+            reply->abort();
+            reply->deleteLater();
+            ++m_downloadSkipped;
+            ++m_downloadDone;
+            m_statusLabel->setText(tr("Failed opening %1 (%2)").arg(safeFilename, saveFile->errorString()));
+            processNextDownload();
+            return;
+        }
+        const bool isRw2 = safeFilename.endsWith(QLatin1String(".RW2"), Qt::CaseInsensitive);
+        auto firstChunkChecked = std::make_shared<bool>(false);
+        auto bytesWrittenTotal = std::make_shared<qint64>(0);
+        auto writeFailed = std::make_shared<bool>(false);
+        auto rejectedRw2 = std::make_shared<bool>(false);
+
+        connect(reply, &QNetworkReply::readyRead, this,
+                [reply, saveFile, isRw2, firstChunkChecked, bytesWrittenTotal, writeFailed, rejectedRw2]() {
+                    const QByteArray chunk = reply->readAll();
+                    if (chunk.isEmpty() || *writeFailed || *rejectedRw2) return;
+                    if (!*firstChunkChecked) {
+                        *firstChunkChecked = true;
+                        if (isRw2 && chunk.size() >= 2 &&
+                            static_cast<unsigned char>(chunk[0]) == 0xFF &&
+                            static_cast<unsigned char>(chunk[1]) == 0xD8) {
+                            *rejectedRw2 = true;
+                            saveFile->cancelWriting();
+                            reply->abort();
+                            return;
+                        }
+                    }
+                    if (saveFile->write(chunk) != chunk.size()) {
+                        *writeFailed = true;
+                        saveFile->cancelWriting();
+                        reply->abort();
+                        return;
+                    }
+                    *bytesWrittenTotal += chunk.size();
+                });
+
+        connect(reply, &QNetworkReply::downloadProgress, this, [this, reply, safeFilename](qint64 received, qint64 total) {
+            if (!m_downloading) return;
+            qint64 effectiveTotal = total > 0 ? total : reply->rawHeader("X-FILE_SIZE").trimmed().toLongLong();
+            if (effectiveTotal > 0) {
+                const int filePct = qBound(0, static_cast<int>((received * 100) / effectiveTotal), 100);
+                m_progress->setRange(0, m_downloadTotal * 100);
+                m_progress->setValue(m_downloadDone * 100 + filePct);
+                m_statusLabel->setText(tr("Downloading %1 (%2/%3) — %4 / %5")
+                                           .arg(safeFilename)
+                                           .arg(m_downloadDone + 1)
+                                           .arg(m_downloadTotal)
+                                           .arg(formatBytes(received), formatBytes(effectiveTotal)));
+            } else if (received > 0) {
+                m_progress->setRange(0, 0);
+                m_statusLabel->setText(tr("Downloading %1 (%2/%3) — %4")
+                                           .arg(safeFilename)
+                                           .arg(m_downloadDone + 1)
+                                           .arg(m_downloadTotal)
+                                           .arg(formatBytes(received)));
+            }
+        });
+
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, saveFile, safeFilename, bytesWrittenTotal, writeFailed, rejectedRw2]() {
+                    const auto err = reply->error();
+                    const QString errStr = reply->errorString();
+                    if (!*writeFailed && !*rejectedRw2) {
+                        const QByteArray tail = reply->readAll();
+                        if (!tail.isEmpty()) {
+                            if (saveFile->write(tail) != tail.size()) {
+                                *writeFailed = true;
+                            } else {
+                                *bytesWrittenTotal += tail.size();
+                            }
+                        }
+                    }
+                    reply->deleteLater();
+
+                    if (*rejectedRw2) {
+                        ++m_downloadSkipped;
+                        m_statusLabel->setText(tr("Skipped %1 (camera returned JPEG instead of RAW)").arg(safeFilename));
+                    } else if (err != QNetworkReply::NoError || *bytesWrittenTotal <= 0) {
+                        saveFile->cancelWriting();
+                        ++m_downloadSkipped;
+                        m_statusLabel->setText(tr("Skipped %1 (%2)").arg(safeFilename, errStr));
+                    } else if (*writeFailed || !saveFile->commit()) {
+                        saveFile->cancelWriting();
+                        ++m_downloadSkipped;
+                        m_statusLabel->setText(tr("Failed writing %1 (%2)").arg(safeFilename, saveFile->errorString()));
+                    }
+                    ++m_downloadDone;
+                    m_progress->setRange(0, m_downloadTotal * 100);
+                    m_progress->setValue(m_downloadDone * 100);
+                    processNextDownload();
+                });
+        return;
+    }
+
     m_client->fetchMedia(
         task.url,
-        [this, destPath, task](bool ok, const QByteArray &data, const QString &, const QString &err) {
-            const bool isRw2 = task.filename.endsWith(QLatin1String(".RW2"), Qt::CaseInsensitive);
-            const bool isJpegPayload = data.size() >= 2 &&
-                                       static_cast<unsigned char>(data[0]) == 0xFF &&
-                                       static_cast<unsigned char>(data[1]) == 0xD8;
+        [this, destPath, safeFilename](bool ok, const QByteArray &data, const QString &, const QString &err) {
             if (!ok || data.isEmpty()) {
                 ++m_downloadSkipped;
-                m_statusLabel->setText(tr("Skipped %1 (%2)").arg(task.filename, err));
-            } else if (isRw2 && !m_client->isMockMode() && isJpegPayload) {
-                ++m_downloadSkipped;
-                m_statusLabel->setText(tr("Skipped %1 (camera returned JPEG instead of RAW)").arg(task.filename));
+                m_statusLabel->setText(tr("Skipped %1 (%2)").arg(safeFilename, err));
             } else {
-                QFile f(destPath);
-                const bool opened = f.open(QIODevice::WriteOnly);
-                const bool wrote = opened && (f.write(data) == data.size()) && f.flush();
-                if (opened) {
-                    f.close();
-                }
-                if (!wrote) {
-                    if (opened) {
-                        f.remove();
-                    }
+                QSaveFile f(destPath);
+                const bool okWrite = f.open(QIODevice::WriteOnly) && (f.write(data) == data.size()) && f.commit();
+                if (!okWrite) {
+                    f.cancelWriting();
                     ++m_downloadSkipped;
-                    m_statusLabel->setText(tr("Failed writing %1 (%2)").arg(task.filename, f.errorString()));
+                    m_statusLabel->setText(tr("Failed writing %1 (%2)").arg(safeFilename, f.errorString()));
                 }
             }
             ++m_downloadDone;
             m_progress->setRange(0, m_downloadTotal * 100);
             m_progress->setValue(m_downloadDone * 100);
             processNextDownload();
-        },
-        [this, task](qint64 received, qint64 total) {
-            if (!m_downloading) return;
-            if (total > 0) {
-                const int filePct = qBound(0, static_cast<int>((received * 100) / total), 100);
-                m_progress->setRange(0, m_downloadTotal * 100);
-                m_progress->setValue(m_downloadDone * 100 + filePct);
-                m_statusLabel->setText(tr("Downloading %1 (%2/%3) — %4 / %5")
-                                           .arg(task.filename)
-                                           .arg(m_downloadDone + 1)
-                                           .arg(m_downloadTotal)
-                                           .arg(formatBytes(received), formatBytes(total)));
-            } else if (received > 0) {
-                m_progress->setRange(0, 0); // Indeterminate spinner when total size unknown
-                m_statusLabel->setText(tr("Downloading %1 (%2/%3) — %4")
-                                           .arg(task.filename)
-                                           .arg(m_downloadDone + 1)
-                                           .arg(m_downloadTotal)
-                                           .arg(formatBytes(received)));
-            }
         });
 }
 

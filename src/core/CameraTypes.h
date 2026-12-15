@@ -43,6 +43,7 @@ struct MediaItem {
 struct CameraState {
     bool connected = false;
     bool mockMode = false;
+    bool menuLoaded = false;
     QString cameraIp = QStringLiteral("192.168.54.1");
     QString mode = QStringLiteral("unknown"); // "rec" | "play" | "unknown"
     bool streaming = false;
@@ -108,7 +109,7 @@ struct CameraState {
         if (mockMode) {
             return true;
         }
-        if (!connected || mode != QLatin1String("rec")) {
+        if (!connected || mode != QLatin1String("rec") || !menuLoaded) {
             return false;
         }
         if (isManualFocusAllowed()) {
@@ -118,9 +119,9 @@ struct CameraState {
         if (!fm.isEmpty()) {
             return fm != QLatin1String("mf");
         }
-        // Fallback when a model omits focusmode: allow once menu state has loaded
+        // Fallback when a model omits focusmode: allow once curmenu has loaded
         // and afmode is not disabled.
-        return !menuOptions.isEmpty() && !disabledSettings.contains(QStringLiteral("afmode"));
+        return !disabledSettings.contains(QStringLiteral("afmode"));
     }
 
     QJsonObject toJson() const {
@@ -143,6 +144,7 @@ struct CameraState {
         return QJsonObject{
             {QStringLiteral("connected"), connected},
             {QStringLiteral("mock_mode"), mockMode},
+            {QStringLiteral("menu_loaded"), menuLoaded},
             {QStringLiteral("camera_ip"), cameraIp},
             {QStringLiteral("mode"), mode},
             {QStringLiteral("streaming"), streaming},

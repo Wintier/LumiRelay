@@ -5,8 +5,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkInterface>
+#include <QNetworkReply>
 #include <QUrl>
 #include <QUrlQuery>
+#include <memory>
 
 static void initLumixWebResources() {
     Q_INIT_RESOURCE(resources);
@@ -20,21 +22,40 @@ QByteArray statusText(int code) {
     switch (code) {
     case 200: return "OK";
     case 400: return "Bad Request";
+    case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     case 409: return "Conflict";
+    case 415: return "Unsupported Media Type";
     case 500: return "Internal Server Error";
     case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
     default: return "OK";
     }
 }
 
-QJsonObject parseJsonBody(const QByteArray &body) {
+bool parseJsonBody(const QByteArray &body, QJsonObject &out) {
+    out = {};
     if (body.trimmed().isEmpty()) {
-        return {};
+        return true;
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(body);
-    return doc.isObject() ? doc.object() : QJsonObject{};
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(body, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return false;
+    }
+    out = doc.object();
+    return true;
+}
+
+QByteArray sanitizeMediaMime(const QString &mime) {
+    const QString m = mime.section(QLatin1Char(';'), 0, 0).trimmed().toLower();
+    if (m == QLatin1String("image/jpeg") || m == QLatin1String("image/png") ||
+        m == QLatin1String("video/mp4") || m == QLatin1String("video/quicktime") ||
+        m == QLatin1String("video/mp2t") || m == QLatin1String("video/vnd.dlna.mpeg-tts")) {
+        return m.toLatin1();
+    }
+    return "application/octet-stream";
 }
 
 } // namespace
@@ -91,8 +112,24 @@ void WebBridgeServer::stop() {
         }
     }
     m_mjpegClients.clear();
-    m_readBuffers.clear();
+    for (auto &sock : m_pendingMediaRequests) {
+        if (sock) {
+            sendJson(sock, 503, {{QStringLiteral("error"), QStringLiteral("Server stopped")}});
+        }
+    }
     m_pendingMediaRequests.clear();
+    for (auto &waiter : m_pendingMediaPageRequests) {
+        if (waiter.socket) {
+            sendJson(waiter.socket, 503, {{QStringLiteral("error"), QStringLiteral("Server stopped")}});
+        }
+    }
+    m_pendingMediaPageRequests.clear();
+    for (auto it = m_readBuffers.begin(); it != m_readBuffers.end(); ++it) {
+        if (it.key()) {
+            it.key()->disconnectFromHost();
+        }
+    }
+    m_readBuffers.clear();
     if (m_server.isListening()) {
         m_server.close();
     }
@@ -161,6 +198,11 @@ void WebBridgeServer::onSocketDisconnected() {
             m_pendingMediaRequests.removeAt(i);
         }
     }
+    for (int i = m_pendingMediaPageRequests.size() - 1; i >= 0; --i) {
+        if (m_pendingMediaPageRequests[i].socket.isNull() || m_pendingMediaPageRequests[i].socket == sock) {
+            m_pendingMediaPageRequests.removeAt(i);
+        }
+    }
     bool removedMjpeg = false;
     for (int i = m_mjpegClients.size() - 1; i >= 0; --i) {
         if (m_mjpegClients[i].isNull() || m_mjpegClients[i] == sock) {
@@ -199,14 +241,17 @@ void WebBridgeServer::onSocketReadyRead() {
     }
 
     int contentLength = 0;
+    QMap<QByteArray, QByteArray> headers;
     for (int i = 1; i < lines.size(); ++i) {
         const QByteArray line = lines[i].trimmed();
         const int colon = line.indexOf(':');
         if (colon > 0) {
             const QByteArray key = line.left(colon).trimmed().toLower();
+            const QByteArray val = line.mid(colon + 1).trimmed();
+            headers.insert(key, val);
             if (key == "content-length") {
                 bool okLen = false;
-                contentLength = line.mid(colon + 1).trimmed().toInt(&okLen);
+                contentLength = val.toInt(&okLen);
                 if (!okLen || contentLength < 0 || contentLength > 10 * 1024 * 1024) {
                     sendJson(sock, 400, {{QStringLiteral("error"), QStringLiteral("Invalid Content-Length")}});
                     m_readBuffers.remove(sock);
@@ -235,6 +280,7 @@ void WebBridgeServer::onSocketReadyRead() {
     for (const auto &pair : uq.queryItems(QUrl::FullyDecoded)) {
         req.query.insert(pair.first, pair.second);
     }
+    req.headers = std::move(headers);
     req.body = buf.mid(headerEnd + 4, contentLength);
     m_readBuffers.remove(sock);
 
@@ -245,6 +291,34 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
     if (!m_client) {
         sendJson(socket, 500, {{QStringLiteral("error"), QStringLiteral("No camera client")}});
         return;
+    }
+
+    // CSRF protection on all mutating POST requests without breaking plain bookmarks:
+    // 1) Reject cross-origin browser requests when Origin header doesn't match Host.
+    // 2) Require Content-Type: application/json when a body is sent (blocks simple-form/text-plain CSRF).
+    QJsonObject jsonBody;
+    if (req.method == QLatin1String("POST")) {
+        const QByteArray origin = req.headers.value("origin");
+        const QByteArray host = req.headers.value("host");
+        if (!origin.isEmpty() && !host.isEmpty()) {
+            const QUrl originUrl(QString::fromUtf8(origin));
+            const QString originHostPort = originUrl.port() > 0
+                                               ? QStringLiteral("%1:%2").arg(originUrl.host()).arg(originUrl.port())
+                                               : originUrl.host();
+            if (originHostPort.compare(QString::fromUtf8(host), Qt::CaseInsensitive) != 0) {
+                sendJson(socket, 403, {{QStringLiteral("error"), QStringLiteral("Cross-origin POST rejected")}});
+                return;
+            }
+        }
+        const QByteArray ct = req.headers.value("content-type").toLower();
+        if (!req.body.trimmed().isEmpty() && !ct.contains("application/json")) {
+            sendJson(socket, 415, {{QStringLiteral("error"), QStringLiteral("Content-Type must be application/json")}});
+            return;
+        }
+        if (!parseJsonBody(req.body, jsonBody)) {
+            sendJson(socket, 400, {{QStringLiteral("error"), QStringLiteral("Malformed JSON body")}});
+            return;
+        }
     }
 
     if (req.method == QLatin1String("GET") && (req.path == QLatin1String("/") || req.path == QLatin1String("/index.html"))) {
@@ -273,22 +347,20 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
     }
 
     if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/connect")) {
-        const QJsonObject j = parseJsonBody(req.body);
-        m_client->connectToCamera(j.value(QStringLiteral("camera_ip")).toString());
+        // Reconnect using the desktop-configured camera IP only (prevent SSRF IP retargeting via web API)
+        m_client->connectToCamera();
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
     }
 
     if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/mode")) {
-        const QJsonObject j = parseJsonBody(req.body);
-        m_client->setMode(j.value(QStringLiteral("mode")).toString(QStringLiteral("rec")));
+        m_client->setMode(jsonBody.value(QStringLiteral("mode")).toString(QStringLiteral("rec")));
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
     }
 
     if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/liveview/start")) {
-        const QJsonObject j = parseJsonBody(req.body);
-        m_client->startLiveView(j.value(QStringLiteral("quality")).toString());
+        m_client->startLiveView(jsonBody.value(QStringLiteral("quality")).toString());
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
     }
@@ -315,8 +387,7 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
     }
 
     if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/video")) {
-        const QJsonObject j = parseJsonBody(req.body);
-        m_client->setVideoRecording(j.value(QStringLiteral("start")).toBool());
+        m_client->setVideoRecording(jsonBody.value(QStringLiteral("start")).toBool());
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
     }
@@ -326,9 +397,8 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
             sendJson(socket, 409, {{QStringLiteral("error"), QStringLiteral("Touch AF is disabled in Manual Focus mode")}});
             return;
         }
-        const QJsonObject j = parseJsonBody(req.body);
-        m_client->touchAf(j.value(QStringLiteral("x")).toDouble(0.5),
-                          j.value(QStringLiteral("y")).toDouble(0.5));
+        m_client->touchAf(jsonBody.value(QStringLiteral("x")).toDouble(0.5),
+                          jsonBody.value(QStringLiteral("y")).toDouble(0.5));
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
     }
@@ -338,8 +408,7 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
             sendJson(socket, 409, {{QStringLiteral("error"), QStringLiteral("Manual focus is only available in MF mode")}});
             return;
         }
-        const QJsonObject j = parseJsonBody(req.body);
-        m_client->stepFocus(j.value(QStringLiteral("direction")).toString());
+        m_client->stepFocus(jsonBody.value(QStringLiteral("direction")).toString());
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
     }
@@ -349,8 +418,7 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
             sendJson(socket, 409, {{QStringLiteral("error"), QStringLiteral("Manual focus is only available in MF mode")}});
             return;
         }
-        const QJsonObject j = parseJsonBody(req.body);
-        m_client->setFocusPosition(j.value(QStringLiteral("position")).toInt());
+        m_client->setFocusPosition(jsonBody.value(QStringLiteral("position")).toInt());
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
     }
@@ -360,8 +428,7 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
             sendJson(socket, 409, {{QStringLiteral("error"), QStringLiteral("Power zoom is not supported in the current state")}});
             return;
         }
-        const QJsonObject j = parseJsonBody(req.body);
-        m_client->stepZoom(j.value(QStringLiteral("direction")).toString());
+        m_client->stepZoom(jsonBody.value(QStringLiteral("direction")).toString());
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
     }
@@ -371,16 +438,14 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
             sendJson(socket, 409, {{QStringLiteral("error"), QStringLiteral("Power zoom is not supported in the current state")}});
             return;
         }
-        const QJsonObject j = parseJsonBody(req.body);
-        m_client->setZoomNormalized(j.value(QStringLiteral("norm")).toDouble());
+        m_client->setZoomNormalized(jsonBody.value(QStringLiteral("norm")).toDouble());
         sendJson(socket, 200, {{QStringLiteral("ok"), true}});
         return;
     }
 
     if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/setting")) {
-        const QJsonObject j = parseJsonBody(req.body);
-        const QString type = j.value(QStringLiteral("type")).toString();
-        const QString value = j.value(QStringLiteral("value")).toString();
+        const QString type = jsonBody.value(QStringLiteral("type")).toString();
+        const QString value = jsonBody.value(QStringLiteral("value")).toString();
         if (type.isEmpty()) {
             sendJson(socket, 400, {{QStringLiteral("error"), QStringLiteral("Missing setting type")}});
             return;
@@ -455,7 +520,7 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
             });
             return;
         }
-        m_pendingMediaPageRequests.append(socket);
+        m_pendingMediaPageRequests.append({socket, page, pageSize});
         if (m_pendingMediaPageRequests.size() == 1) {
             m_client->listMediaPage(page, pageSize);
         }
@@ -506,6 +571,96 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
                          {{"Cache-Control", "public, max-age=3600"}});
             return;
         }
+        // Stream large real-camera media (RAW / MP4 / full JPG) directly without buffering the whole file in RAM
+        if (!isThumb && !m_client->isMockMode()) {
+            QString streamErr;
+            QNetworkReply *reply = m_client->openMediaStream(targetUrl, &streamErr);
+            if (!reply) {
+                sendJson(socket, 403, {{QStringLiteral("error"), streamErr}});
+                return;
+            }
+            const bool isRw2 = targetUrl.toUpper().endsWith(QLatin1String(".RW2")) ||
+                               filename.toUpper().endsWith(QLatin1String(".RW2"));
+            QPointer<QTcpSocket> sockPtr(socket);
+            auto headersSent = std::make_shared<bool>(false);
+            auto abortedBadRw2 = std::make_shared<bool>(false);
+
+            connect(socket, &QTcpSocket::disconnected, reply, [reply]() {
+                if (reply->isRunning()) {
+                    reply->abort();
+                }
+            });
+
+            auto sendStreamHeaders = [this, sockPtr, reply, headersSent, isRw2, forceDownload, filename]() {
+                if (*headersSent || !sockPtr || sockPtr->state() != QAbstractSocket::ConnectedState) {
+                    return;
+                }
+                *headersSent = true;
+                const QByteArray mime = isRw2
+                                            ? QByteArray("application/octet-stream")
+                                            : sanitizeMediaMime(reply->header(QNetworkRequest::ContentTypeHeader).toString());
+                qint64 totalLen = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+                if (totalLen <= 0) {
+                    totalLen = reply->rawHeader("X-FILE_SIZE").trimmed().toLongLong();
+                }
+                QByteArray hdr = "HTTP/1.1 200 OK\r\nContent-Type: " + mime +
+                                 "\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n";
+                if (totalLen > 0) {
+                    hdr += "Content-Length: " + QByteArray::number(totalLen) + "\r\n";
+                }
+                if (forceDownload && !filename.isEmpty()) {
+                    const QString safeName = QString(filename).remove(QLatin1Char('"')).remove(QLatin1Char('\r')).remove(QLatin1Char('\n'));
+                    hdr += "Content-Disposition: attachment; filename=\"" + safeName.toUtf8() + "\"\r\n";
+                }
+                hdr += "\r\n";
+                sockPtr->write(hdr);
+            };
+
+            connect(reply, &QNetworkReply::readyRead, this,
+                    [this, reply, sockPtr, headersSent, abortedBadRw2, isRw2, sendStreamHeaders]() {
+                        if (!sockPtr || sockPtr->state() != QAbstractSocket::ConnectedState) {
+                            reply->abort();
+                            return;
+                        }
+                        const QByteArray chunk = reply->readAll();
+                        if (chunk.isEmpty()) return;
+                        if (!*headersSent) {
+                            if (isRw2 && chunk.startsWith(QByteArray("\xff\xd8", 2))) {
+                                *abortedBadRw2 = true;
+                                reply->abort();
+                                sendJson(sockPtr, 404, {{QStringLiteral("error"), QStringLiteral("No RW2 RAW file available for this image")}});
+                                return;
+                            }
+                            sendStreamHeaders();
+                        }
+                        sockPtr->write(chunk);
+                    });
+
+            connect(reply, &QNetworkReply::finished, this,
+                    [this, reply, sockPtr, headersSent, abortedBadRw2, sendStreamHeaders]() {
+                        const auto err = reply->error();
+                        const QString errStr = reply->errorString();
+                        const QByteArray tail = reply->readAll();
+                        reply->deleteLater();
+                        if (*abortedBadRw2 || !sockPtr || sockPtr->state() != QAbstractSocket::ConnectedState) {
+                            return;
+                        }
+                        if (err != QNetworkReply::NoError && !*headersSent) {
+                            sendJson(sockPtr, 404, {{QStringLiteral("error"), errStr}});
+                            return;
+                        }
+                        if (!*headersSent) {
+                            sendStreamHeaders();
+                        }
+                        if (!tail.isEmpty()) {
+                            sockPtr->write(tail);
+                        }
+                        sockPtr->flush();
+                        sockPtr->disconnectFromHost();
+                    });
+            return;
+        }
+
         QPointer<QTcpSocket> sockPtr(socket);
         m_client->fetchMedia(
             targetUrl,
@@ -523,7 +678,7 @@ void WebBridgeServer::handleHttpRequest(QTcpSocket *socket, const HttpRequest &r
                     }
                     m_thumbCache.insert(targetUrl, data);
                 }
-                QByteArray effectiveMime = mime.toUtf8();
+                QByteArray effectiveMime = sanitizeMediaMime(mime);
                 const bool isRw2 = targetUrl.toUpper().endsWith(QLatin1String(".RW2")) ||
                                    filename.toUpper().endsWith(QLatin1String(".RW2"));
                 if (isRw2) {
@@ -641,12 +796,21 @@ void WebBridgeServer::onMediaPageReady(const QVector<MediaItem> &items, int page
         {QStringLiteral("total"), totalItems},
         {QStringLiteral("all"), false},
     };
-    const auto waiting = m_pendingMediaPageRequests;
-    m_pendingMediaPageRequests.clear();
-    for (const auto &sock : waiting) {
-        if (sock && sock->state() == QAbstractSocket::ConnectedState) {
-            sendJson(sock, 200, payload);
+    QVector<PendingPageWaiter> remaining;
+    for (const auto &waiter : m_pendingMediaPageRequests) {
+        if (!waiter.socket || waiter.socket->state() != QAbstractSocket::ConnectedState) {
+            continue;
         }
+        if (waiter.page == pageIndex && waiter.pageSize == pageSize) {
+            sendJson(waiter.socket, 200, payload);
+        } else {
+            remaining.append(waiter);
+        }
+    }
+    m_pendingMediaPageRequests = remaining;
+    if (!m_pendingMediaPageRequests.isEmpty() && m_client) {
+        const auto &next = m_pendingMediaPageRequests.first();
+        m_client->listMediaPage(next.page, next.pageSize);
     }
 }
 
@@ -665,7 +829,7 @@ void WebBridgeServer::sendResponse(
     resp.append(contentType);
     resp.append("\r\nContent-Length: ");
     resp.append(QByteArray::number(body.size()));
-    resp.append("\r\nConnection: close\r\n");
+    resp.append("\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n");
     for (auto it = extraHeaders.cbegin(); it != extraHeaders.cend(); ++it) {
         resp.append(it.key());
         resp.append(": ");

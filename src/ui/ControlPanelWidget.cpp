@@ -384,6 +384,13 @@ void ControlPanelWidget::updateFromState(const CameraState &state) {
     m_syncing = true;
     m_recBtn->setChecked(state.recording);
     m_recBtn->setText(state.recording ? tr("STOP REC") : tr("REC"));
+    if (m_intervalTimer.isActive() && (!state.connected || state.mode != QLatin1String("rec"))) {
+        m_intervalTimer.stop();
+        m_intervalRemaining = 0;
+        if (m_intervalBtn) {
+            m_intervalBtn->setText(tr("Start Intervalometer"));
+        }
+    }
 
     if (m_focusModeLabel) {
         const QString fm = state.settings.value(QStringLiteral("focusmode"));
@@ -521,14 +528,14 @@ void ControlPanelWidget::toggleIntervalometer() {
 }
 
 void ControlPanelWidget::onIntervalTick() {
-    if (m_intervalRemaining <= 0) {
+    if (m_intervalRemaining <= 0 || !m_client ||
+        !m_client->state().connected || m_client->state().mode != QLatin1String("rec")) {
         m_intervalTimer.stop();
+        m_intervalRemaining = 0;
         m_intervalBtn->setText(tr("Start Intervalometer"));
         return;
     }
-    if (m_client) {
-        m_client->capturePhoto();
-    }
+    m_client->capturePhoto();
     --m_intervalRemaining;
     if (m_intervalRemaining <= 0) {
         m_intervalTimer.stop();

@@ -42,7 +42,11 @@ int main(int argc, char *argv[]) {
     initAppResources();
     app.setApplicationName(QStringLiteral("lumirelay"));
     app.setApplicationDisplayName(QStringLiteral("LumiRelay"));
+#ifdef LUMIRELAY_VERSION
+    app.setApplicationVersion(QStringLiteral(LUMIRELAY_VERSION));
+#else
     app.setApplicationVersion(QStringLiteral("0.1.1"));
+#endif
     app.setOrganizationName(QStringLiteral("LumiRelay"));
     QGuiApplication::setDesktopFileName(QStringLiteral("lumirelay"));
 
@@ -89,15 +93,27 @@ int main(int argc, char *argv[]) {
 
     lumix::LumixClient client;
     client.setCameraIp(parser.value(ipOpt));
-    client.setUdpPort(static_cast<quint16>(parser.value(udpOpt).toUInt()));
+    bool okUdp = false;
+    const quint16 udpPort = parser.value(udpOpt).toUShort(&okUdp);
+    if (!okUdp || udpPort == 0) {
+        std::cerr << "Invalid --udp-port (must be 1..65535); using default 49152" << std::endl;
+    } else {
+        client.setUdpPort(udpPort);
+    }
 
     lumix::WebBridgeServer webServer(&client);
     if (parser.isSet(webStartOpt)) {
-        const quint16 wport = static_cast<quint16>(parser.value(webPortOpt).toUInt());
-        if (webServer.start(wport)) {
+        bool okWeb = false;
+        const quint16 wport = parser.value(webPortOpt).toUShort(&okWeb);
+        if (!okWeb || wport == 0) {
+            std::cerr << "Invalid --web-port (must be 1..65535)" << std::endl;
+        } else if (webServer.start(wport)) {
             std::cout << "Phone Web UI listening on: "
                       << webServer.localUrls().join(QStringLiteral(", ")).toStdString()
                       << std::endl;
+        } else {
+            std::cerr << "Failed to start Phone Web UI on port " << wport << ": "
+                      << webServer.lastError().toStdString() << std::endl;
         }
     }
 
